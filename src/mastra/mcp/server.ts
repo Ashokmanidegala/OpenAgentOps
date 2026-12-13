@@ -1,0 +1,34 @@
+import { MCPServer } from '@mastra/mcp'
+import {
+  buildImageTool,
+  costTool,
+  gitopsChangeTool,
+  sloTool,
+  tofuPlanTool,
+  trivyScanTool,
+} from '../tools/devops-tools.ts'
+import { inspectRepoTool } from '../tools/inspect-repo.ts'
+import { runbookSearchTool } from '../knowledge/runbooks.ts'
+
+/**
+ * The OpenAgentOps DevOps toolbox, exposed over MCP.
+ *
+ * Registered on the Mastra instance (served at /api/mcp/devops/mcp when the
+ * server runs) and also runnable over stdio via ./stdio.ts so the MCPClient
+ * in ./client.ts can load these very tools back into the agents.
+ */
+export const devopsMcpServer = new MCPServer({
+  id: 'openagentops-devops',
+  name: 'OpenAgentOps DevOps',
+  version: '0.1.0',
+  tools: {
+    'inspect-repo': inspectRepoTool,
+    'tofu-plan': tofuPlanTool,
+    'build-image': buildImageTool,
+    'trivy-scan': trivyScanTool,
+    'gitops-change': gitopsChangeTool,
+    'query-slo': sloTool,
+    'cost-report': costTool,
+    'search-runbooks': runbookSearchTool,
+  },
+})

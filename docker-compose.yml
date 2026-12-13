@@ -1,0 +1,53 @@
+services:
+  ollama:
+    image: ollama/ollama:latest
+    container_name: openagentops-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    mem_limit: 3g
+
+  opa:
+    image: openpolicyagent/opa:latest
+    container_name: openagentops-opa
+    profiles: ["policy"]
+    command: ["run", "--server", "--set=decision_logs.console=true", "/policies"]
+    volumes:
+      - ./policies/opa:/policies:ro
+    ports:
+      - "8181:8181"
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: openagentops-prometheus
+    profiles: ["observability"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  gitea:
+    image: gitea/gitea:latest
+    container_name: openagentops-gitea
+    profiles: ["git"]
+    environment:
+      - GITEA__database__DB_TYPE=sqlite3
+    volumes:
+      - gitea-data:/data
+    ports:
+      - "3000:3000"
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: openagentops-qdrant
+    profiles: ["vector"]
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+
+volumes:
+  ollama-models:
+  gitea-data:
+  qdrant-data:

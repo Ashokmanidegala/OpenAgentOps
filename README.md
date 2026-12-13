@@ -1,0 +1,146 @@
+# OpenAgentOps
+
+An open-source agentic DevOps platform. Local-first on an 8 GB laptop today, AWS later.
+Built with **Mastra** (TypeScript, Apache 2.0) and designed around a small CPU-only model.
+
+## What is implemented
+
+- **8 registered agents** — Supervisor, Knowledge, Code/IaC, Release, Deploy, SRE, Security, FinOps
+- **2 durable workflows** — change delivery and incident response, both with human approval gates
+- **Policy engine** — OPA/Rego when available, identical TypeScript rules offline
+- **Local RAG** — four markdown runbooks with deterministic keyword retrieval (no embedding model needed)
+- **DevOps tools** — OpenTofu plan summary, build proposal, Trivy scan, GitOps proposal, Prometheus SLO query, cost report
+- **Audit trail** — append-only JSONL and LibSQL workflow snapshots
+
+## The change workflow
+
+```
+request → intake → knowledge → plan → guard → approve → build → verify → deliver
+                      │           │       │        │         │        │
+                   runbooks   supervisor   OPA    suspend  build+  SLO+
+                                                    /resume  scan   FinOps
+```
+
+`approve` uses Mastra's native `suspend()` / `resume()`. A suspended run is stored in
+LibSQL and can be resumed after a process restart.
+
+## The incident workflow
+
+```
+alert → triage → guard → approve → remediate → postmortem → deliver
+          │                          │
+       SLO + runbook            high severity only
+```
+
+Remediation writes a rollback/escalation ticket. It never mutates production.
+
+## Model configuration (Gemini-first)
+
+Agents resolve their model per-agent: `SUPERVISOR_MODEL` / `CODE_IAC_MODEL` /
+`SECURITY_MODEL` (strong agents) and `WORKER_MODEL` (routine agents), falling
+back to `MASTRA_MODEL`, then to a local Ollama endpoint (`qwen2.5-coder:3b`).
+
+The current `.env` uses Gemini via API key — all agents on
+`google/gemini-3.8-flash`. Pro-class models (`gemini-3.1-pro-preview`,
+`gemini-2.5-pro`) were tested but returned zero-quota / retired errors on the
+free tier; point the strong-agent vars at a Pro model once billing is enabled.
+See `.env.example`. The key itself lives only in the gitignored `.env`.
+
+Workflow graphs still own control flow and every external action goes through
+a typed MCP tool, so even on a small model the platform stays safe. If the
+model endpoint is unreachable, the plan step falls back to a deterministic
+plan and the run still completes.
+
+## Quick start
+
+```bash
+npm install
+npm run check          # TypeScript
+npm run evals          # 5 policy + retrieval scenarios
+npm run demo           # both workflows, including suspend/resume
+npm run check:mcp      # verify MCP server -> client -> agents connection
+npm run dev            # Mastra Studio at http://localhost:4111
+# offline alternative: unset the *_MODEL vars and run `npm run models:pull`
+```
+
+Try a blocked request:
+
+```bash
+REQUEST="delete production database" npm run demo
+```
+
+Optional services run as Docker Compose profiles:
+
+```bash
+npm run services:policy         # OPA on :8181
+npm run services:observability  # Prometheus on :9090
+npm run services:git            # Gitea on :3000
+docker compose --profile vector up -d   # Qdrant on :6333 (later RAG upgrade)
+```
+
+## MCP connection
+
+Agents get their tools through the Model Context Protocol instead of imports:
+
+```
+src/mastra/mcp/server.ts   MCPServer exposing the 8 DevOps tools
+src/mastra/mcp/stdio.ts    stdio entry point (node src/mastra/mcp/stdio.ts)
+src/mastra/mcp/client.ts   MCPClient -> listTools() -> passed to agents
+```
+
+`src/mastra/index.ts` loads the tools at startup and builds all 8 agents with
+them (`devops_inspect-repo`, `devops_search-runbooks`, …). If the MCP server
+cannot start, agents fall back to the same tool implementations imported
+directly. The server is also registered on the Mastra instance, so external
+MCP clients can reach it at `/api/mcp/devops/mcp` when the server runs.
+
+Note: the stdio client spawns `stdio.ts` from the source tree, so it works in
+dev/demo. In a bundled production build (`mastra build`), swap the stdio
+command for the HTTP endpoint of a deployed MCP server.
+
+## Layout
+
+```
+src/mastra/
+  agents/           8 narrow agents
+  workflows/        change-workflow.ts, incident-workflow.ts
+  tools/            inspect-repo.ts, devops-tools.ts
+  policies/         rules.ts, opa.ts (offline fallback + OPA client)
+  mcp/              server.ts, stdio.ts, client.ts
+  knowledge/        runbooks.ts (local retriever)
+  config/           model.ts, services.ts
+  audit.ts          append-only JSONL
+  index.ts          Mastra instance: agents, workflows, storage
+knowledge/runbooks/ four operational runbooks
+policies/opa/       agent-actions.rego
+observability/      prometheus.yml
+evals/run.ts        scenario checks
+infra/aws/          OpenTofu: VPC, workers, IAM, S3
+```
+
+## Local → AWS
+
+| Local | AWS |
+|---|---|
+| Ollama `/v1` | vLLM on a g5.xlarge with an internal ALB |
+| LibSQL file | PostgreSQL on EC2 |
+| Markdown runbooks + keyword search | Qdrant + embeddings |
+| Regex/OPA fallback | OPA as an authoritative gate |
+| `registry.local` demo | Harbor with S3 backend |
+| `gitopsChange` proposal file | Gitea PR + ArgoCD sync |
+| Docker Compose | Self-managed Kubernetes on EC2 (kops/kubeadm) |
+
+Agent and workflow code does not change — only endpoint configuration.
+
+Apply the AWS substrate with OpenTofu:
+
+```bash
+cd infra/aws && tofu init && tofu plan && tofu apply
+```
+
+## Remaining work
+
+- Replace keyword retrieval with Qdrant + embeddings
+- Replace simulated build/scan/deploy with real Tekton, Trivy, cosign, Harbor, ArgoCD
+- Run OPA authoritatively in the delivery workflow
+- Add scored datasets and experiments for agent quality

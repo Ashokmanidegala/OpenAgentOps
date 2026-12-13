@@ -1,0 +1,69 @@
+/**
+ * Verifies MCP is connected to the agents:
+ * 1. the DevOps MCP server starts over stdio and lists all 8 tools
+ * 2. tools execute through MCP and return structured output
+ * 3. every registered agent actually carries MCP tools
+ *
+ * Run: npm run check:mcp
+ */
+import assert from 'node:assert/strict'
+import { disconnectMcp, listDevopsMcpTools, mastra } from '../src/mastra/index.ts'
+
+try {
+  const tools = await listDevopsMcpTools()
+  const expected = [
+    'devops_inspect-repo',
+    'devops_tofu-plan',
+    'devops_build-image',
+    'devops_trivy-scan',
+    'devops_gitops-change',
+    'devops_query-slo',
+    'devops_cost-report',
+    'devops_search-runbooks',
+  ]
+  for (const name of expected) {
+    assert.ok(tools[name], `MCP tool present: ${name}`)
+    console.log(`PASS mcp tool listed: ${name}`)
+  }
+
+  type Executable = { execute: (input: unknown) => Promise<unknown> }
+  const inspect = tools['devops_inspect-repo'] as Executable
+  const branch = (await inspect.execute({ command: 'branch' })) as {
+    command: string
+    output: string
+    ok: boolean
+  }
+  assert.equal(branch.ok, true, 'inspect-repo executes over MCP')
+  console.log(`PASS mcp tool executed: inspect-repo -> "${branch.output}"`)
+
+  const search = tools['devops_search-runbooks'] as Executable
+  const found = (await search.execute({ query: 'deploy canary' })) as {
+    results: Array<{ id: string }>
+  }
+  assert.ok(found.results.length > 0, 'search-runbooks returns results over MCP')
+  console.log(`PASS mcp tool executed: search-runbooks -> ${found.results[0].id}`)
+
+  for (const id of [
+    'supervisor',
+    'knowledge',
+    'code-iac',
+    'release',
+    'deploy',
+    'sre',
+    'security',
+    'finops',
+  ]) {
+    const agent = mastra.getAgentById(id)
+    const agentTools = await agent.listTools()
+    const names = Object.keys(agentTools)
+    assert.ok(
+      names.some((n) => n.startsWith('devops_')),
+      `${id} agent has MCP tools (got: ${names.join(', ') || 'none'})`,
+    )
+    console.log(`PASS agent wired to MCP: ${id} [${names.join(', ')}]`)
+  }
+
+  console.log('\nMCP connection verified: server -> client -> all 8 agents')
+} finally {
+  await disconnectMcp()
+}
