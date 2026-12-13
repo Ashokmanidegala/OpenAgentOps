@@ -3,6 +3,8 @@ import { evaluatePolicy } from '../src/mastra/policies/rules.ts'
 import { searchRunbooks } from '../src/mastra/knowledge/runbooks.ts'
 import { detectStack } from '../src/mastra/tools/production-tools.ts'
 import { secretScan } from '../src/mastra/tools/hardening-tools.ts'
+import { generateArgoCd, generateCi, parseGithubSource } from '../src/mastra/tools/delivery-tools.ts'
+import { readFile } from 'node:fs/promises'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 
@@ -53,5 +55,35 @@ assert.equal(secretFindings[0].kind, 'aws-access-key', 'finding kind')
 assert.ok(!secretFindings[0].preview.includes('ZZZZ1234'), 'finding preview is redacted')
 passed += 1
 console.log('PASS secret scan detects planted key (redacted)')
+
+assert.deepEqual(
+  parseGithubSource('https://github.com/octocat/hello-world.git'),
+  { owner: 'octocat', repo: 'hello-world' },
+  'github https source parsed',
+)
+assert.equal(parseGithubSource('./local/folder'), null, 'local path is not a github source')
+
+const deliveryFixture = path.join(process.cwd(), '.data', 'evals-delivery-fixture')
+await mkdir(deliveryFixture, { recursive: true })
+await writeFile(
+  path.join(deliveryFixture, 'package.json'),
+  JSON.stringify({ name: 'demo-app', scripts: { test: 'node --test', start: 'node server.js' } }),
+  'utf8',
+)
+const demoAnalysis = {
+  runtime: 'node', framework: 'express', entry: 'server.js', port: 3000,
+  serviceName: 'demo-app', envVars: ['PORT'], signals: ['package.json'],
+  hasDockerfile: false, startCommand: 'node server.js',
+}
+const demoSource = 'https://github.com/octocat/hello-world'
+await generateCi(deliveryFixture, demoAnalysis, demoSource)
+await generateArgoCd(deliveryFixture, demoAnalysis, demoSource)
+const ciYaml = await readFile(path.join(deliveryFixture, '.github/workflows/ci.yml'), 'utf8')
+const appYaml = await readFile(path.join(deliveryFixture, 'argocd/application.yaml'), 'utf8')
+assert.ok(ciYaml.includes('trivy'), 'CI workflow includes Trivy scan')
+assert.ok(ciYaml.includes('ghcr.io/octocat/hello-world'), 'CI workflow targets GHCR repo image')
+assert.ok(appYaml.includes('kind: Application'), 'ArgoCD application generated')
+passed += 1
+console.log('PASS delivery generation (CI + ArgoCD)')
 
 console.log(`\n${passed} scenarios passed`)

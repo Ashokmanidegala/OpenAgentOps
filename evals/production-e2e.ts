@@ -16,7 +16,7 @@ try {
 
   const workflow = mastra.getWorkflow('repoToProductionWorkflow')
   const run = await workflow.createRun()
-  const result = await run.start({ inputData: { source: sourceCopy } })
+  const result = await run.start({ inputData: { source: sourceCopy, openPr: true } })
 
   let final = result
   if (result.status === 'suspended') {
@@ -50,6 +50,12 @@ try {
     const report = await readFile(out.readinessReport as string, 'utf8')
     assert.match(report, /via trivy-(docker|binary)/, 'live Trivy scan ran (not silently unavailable)')
   }
+
+  assert.ok(outFiles.includes('.github/workflows/ci.yml'), 'CI workflow generated')
+  assert.ok(outFiles.includes('argocd/application.yaml'), 'ArgoCD application generated')
+  assert.equal(out.prUrl, '', 'local source cannot open a PR (bundle fallback)')
+  assert.match(String(out.prReason), /GitHub/, 'PR skip reason is explained')
+  console.log(`PASS delivery tokens (prReason: ${out.prReason})`)
 
   console.log(`\nPASS production e2e (status=${out.status}, built=${out.built}, smoke=${out.smokePassed}, cve=${out.cveTotal}, secrets=${out.secretsFound})`)
 } finally {

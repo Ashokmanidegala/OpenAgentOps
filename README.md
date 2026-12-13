@@ -8,6 +8,7 @@ Built with **Mastra** (TypeScript, Apache 2.0) and designed around a small CPU-o
 - **8 registered agents** — Supervisor, Knowledge, Code/IaC, Release, Deploy, SRE, Security, FinOps
 - **3 durable workflows** — change delivery, incident response, and repo → production intake, all with human approval gates
 - **Repo → production pipeline** — give it a GitHub URL or local folder; it clones into an isolated workspace, detects the stack, generates Dockerfile/compose, builds the image, smoke-tests it, hardens it (live Trivy CVE scan, secrets scan, healthcheck/logging override, fix proposals), and bundles the result with a readiness report
+- **Delivery (Phase 3)** — generates GitHub Actions CI and ArgoCD/K8s manifests; with `openPr: true` and `GITHUB_TOKEN` set, commits the generated files to a feature branch and opens a PR on the source repo (bundle-only fallback otherwise)
 - **Policy engine** — OPA/Rego when available, identical TypeScript rules offline
 - **Local RAG** — four markdown runbooks with deterministic keyword retrieval (no embedding model needed)
 - **DevOps tools** — OpenTofu plan summary, build proposal, Trivy scan, GitOps proposal, Prometheus SLO query, cost report
@@ -110,6 +111,15 @@ delivered with `buildSkipped: true`. Run the bundle with
 - **Reports** — `SECURITY-FIXES.md` (upgrade paths + secret remediation) and
   `PRODUCTION-READINESS.md` (stack, build/smoke results, scan counts,
   go-live checklist), both included in the bundle
+
+**Delivery (Phase 3)** — the transform step also generates
+`.github/workflows/ci.yml` (test → build → Trivy scan → GHCR push on main)
+and `argocd/application.yaml` + `k8s/` manifests. A final `deliver-pr` step
+honors the optional `openPr` input: with a GitHub source and `GITHUB_TOKEN`
+in `.env`, it commits the generated files to `openagentops/production-<session>`
+and opens a PR (never the default branch). Without those, it degrades to
+bundle-only with an explicit `prReason`. Try it:
+`OPEN_PR=true npm run demo:repo -- https://github.com/<user>/<repo>`
 
 ## MCP connection
 

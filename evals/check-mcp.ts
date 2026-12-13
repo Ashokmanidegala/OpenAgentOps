@@ -29,6 +29,9 @@ try {
     'devops_trivy-image-scan',
     'devops_secret-scan',
     'devops_generate-hardening',
+    'devops_generate-ci',
+    'devops_generate-argocd',
+    'devops_push-pr',
   ]
   for (const name of expected) {
     assert.ok(tools[name], `MCP tool present: ${name}`)

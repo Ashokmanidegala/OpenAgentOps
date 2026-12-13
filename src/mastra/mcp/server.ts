@@ -22,6 +22,11 @@ import {
   secretScanTool,
   trivyImageScanTool,
 } from '../tools/hardening-tools.ts'
+import {
+  generateArgoCdTool,
+  generateCiTool,
+  pushPrTool,
+} from '../tools/delivery-tools.ts'
 
 /**
  * The OpenAgentOps DevOps toolbox, exposed over MCP.
@@ -52,5 +57,8 @@ export const devopsMcpServer = new MCPServer({
     'trivy-image-scan': trivyImageScanTool,
     'secret-scan': secretScanTool,
     'generate-hardening': generateHardeningTool,
+    'generate-ci': generateCiTool,
+    'generate-argocd': generateArgoCdTool,
+    'push-pr': pushPrTool,
   },
 })
