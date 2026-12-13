@@ -20,6 +20,15 @@ try {
     'devops_query-slo',
     'devops_cost-report',
     'devops_search-runbooks',
+    'devops_clone-repo',
+    'devops_detect-stack',
+    'devops_generate-production',
+    'devops_docker-build',
+    'devops_smoke-test',
+    'devops_create-bundle',
+    'devops_trivy-image-scan',
+    'devops_secret-scan',
+    'devops_generate-hardening',
   ]
   for (const name of expected) {
     assert.ok(tools[name], `MCP tool present: ${name}`)

@@ -337,7 +337,7 @@ export async function dockerBuild(workspace: string, dockerfileName: string, ima
   try {
     const { stdout, stderr } = await execFileAsync(
       'docker',
-      ['build', '-f', dockerfileName, '-t', image, '.'],
+      ['build', '--pull', '-f', dockerfileName, '-t', image, '.'],
       { cwd: workspace, timeout: 600_000, maxBuffer: 4_000_000, windowsHide: true },
     )
     return { built: true, image, output: `${stdout}\n${stderr}`.slice(-2000), skipped: false }

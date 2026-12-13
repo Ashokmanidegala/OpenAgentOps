@@ -4,7 +4,7 @@
  * Docker build/smoke are exercised when the daemon runs, otherwise reported skipped.
  */
 import assert from 'node:assert/strict'
-import { cp, mkdir, stat } from 'node:fs/promises'
+import { cp, mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { disconnectMcp, mastra } from '../src/mastra/index.ts'
 
@@ -37,7 +37,21 @@ try {
 
   const bundleStat = await stat(out.bundle as string)
   assert.ok(bundleStat.size > 0, 'bundle file exists and is non-empty')
-  console.log(`\nPASS production e2e (status=${out.status}, built=${out.built}, smoke=${out.smokePassed})`)
+
+  const outFiles = out.files as string[]
+  assert.ok(outFiles.includes('docker-compose.override.yml'), 'hardening override generated')
+  assert.ok(outFiles.includes('SECURITY-FIXES.md'), 'security fixes report generated')
+  assert.ok(outFiles.includes('PRODUCTION-READINESS.md'), 'readiness report generated')
+  assert.equal(out.secretsFound, 0, 'fixture has no planted secrets')
+  assert.equal(typeof out.cveCritical, 'number', 'CVE counts reported')
+  const reportStat = await stat(out.readinessReport as string)
+  assert.ok(reportStat.size > 0, 'readiness report exists')
+  if (out.built) {
+    const report = await readFile(out.readinessReport as string, 'utf8')
+    assert.match(report, /via trivy-(docker|binary)/, 'live Trivy scan ran (not silently unavailable)')
+  }
+
+  console.log(`\nPASS production e2e (status=${out.status}, built=${out.built}, smoke=${out.smokePassed}, cve=${out.cveTotal}, secrets=${out.secretsFound})`)
 } finally {
   await disconnectMcp()
 }

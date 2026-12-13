@@ -7,7 +7,7 @@ Built with **Mastra** (TypeScript, Apache 2.0) and designed around a small CPU-o
 
 - **8 registered agents** — Supervisor, Knowledge, Code/IaC, Release, Deploy, SRE, Security, FinOps
 - **3 durable workflows** — change delivery, incident response, and repo → production intake, all with human approval gates
-- **Repo → production pipeline** — give it a GitHub URL or local folder; it clones into an isolated workspace, detects the stack, generates Dockerfile/compose, builds the image, smoke-tests it, and bundles the result
+- **Repo → production pipeline** — give it a GitHub URL or local folder; it clones into an isolated workspace, detects the stack, generates Dockerfile/compose, builds the image, smoke-tests it, hardens it (live Trivy CVE scan, secrets scan, healthcheck/logging override, fix proposals), and bundles the result with a readiness report
 - **Policy engine** — OPA/Rego when available, identical TypeScript rules offline
 - **Local RAG** — four markdown runbooks with deterministic keyword retrieval (no embedding model needed)
 - **DevOps tools** — OpenTofu plan summary, build proposal, Trivy scan, GitOps proposal, Prometheus SLO query, cost report
@@ -98,6 +98,18 @@ existing ones (`Dockerfile.openagentops` if a Dockerfile already exists).
 Build/smoke run when the Docker daemon is up; otherwise the bundle is still
 delivered with `buildSkipped: true`. Run the bundle with
 `docker compose -f docker-compose.prod.yml up --build`.
+
+**Hardening (Phase 2)** runs after smoke verification:
+- **CVE scan** — live Trivy scan of the built image (local binary, else the
+  official Docker image against a `docker save` tarball; the ~150 MiB vuln DB
+  is cached in `.data/trivy-cache` after the first download)
+- **Secrets scan** — built-in credential-pattern scanner (AWS/GitHub/OpenAI/
+  Google keys, private keys, secret assignments; findings always redacted)
+- **Overrides** — `docker-compose.override.yml` (healthcheck + log rotation)
+  and `OBSERVABILITY.md` (per-framework metrics guidance)
+- **Reports** — `SECURITY-FIXES.md` (upgrade paths + secret remediation) and
+  `PRODUCTION-READINESS.md` (stack, build/smoke results, scan counts,
+  go-live checklist), both included in the bundle
 
 ## MCP connection
 

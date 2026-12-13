@@ -11,6 +11,15 @@ import {
   smokeTest,
   type StackAnalysis,
 } from '../tools/production-tools.ts'
+import {
+  generateHardeningFiles,
+  secretScan,
+  trivyScanImage,
+  writeReadinessReport,
+  writeSecurityFixes,
+  type ImageScan,
+  type SecretFinding,
+} from '../tools/hardening-tools.ts'
 
 const planSchema = z.object({
   summary: z.string(),
@@ -54,6 +63,29 @@ const buildOut = transformOut.extend({
 const verifyOut = buildOut.extend({
   smokePassed: z.boolean(),
   smokeRan: z.boolean(),
+  httpStatus: z.number(),
+})
+
+const scanSchema = z.object({
+  available: z.boolean(),
+  source: z.string(),
+  image: z.string(),
+  total: z.number(),
+  critical: z.number(),
+  high: z.number(),
+  findings: z.array(
+    z.object({
+      pkg: z.string(), id: z.string(), severity: z.string(), fixedVersion: z.string(), title: z.string(),
+    }),
+  ),
+})
+const secretFindingSchema = z.object({
+  file: z.string(), line: z.number(), kind: z.string(), preview: z.string(),
+})
+const hardenOut = verifyOut.extend({
+  scan: scanSchema,
+  secrets: z.array(secretFindingSchema),
+  hardeningFiles: z.array(z.string()),
 })
 const deliverOut = transformOut.extend({
   image: z.string(),
@@ -240,7 +272,7 @@ const verify = createStep({
   outputSchema: verifyOut,
   execute: async ({ inputData }) => {
     if (!inputData.approved || !inputData.built) {
-      return { ...inputData, smokePassed: false, smokeRan: false }
+      return { ...inputData, smokePassed: false, smokeRan: false, httpStatus: 0 }
     }
     const result = await smokeTest(inputData.image, inputData.analysis.port, inputData.sessionId)
     await appendAudit({
@@ -249,14 +281,52 @@ const verify = createStep({
       status: result.passed ? 'success' : 'failed',
       detail: `http=${result.httpStatus}`,
     })
-    return { ...inputData, smokePassed: result.passed, smokeRan: result.ran }
+    return { ...inputData, smokePassed: result.passed, smokeRan: result.ran, httpStatus: result.httpStatus }
+  },
+})
+
+const emptyScan: ImageScan = {
+  available: false, source: 'not-run', image: '', total: 0, critical: 0, high: 0, findings: [],
+}
+
+const harden = createStep({
+  id: 'harden',
+  description: 'CVE scan (Trivy), secrets scan, hardening override + observability guidance, security fix proposals.',
+  inputSchema: verifyOut,
+  outputSchema: hardenOut,
+  execute: async ({ inputData }) => {
+    if (!inputData.approved) {
+      return { ...inputData, scan: { ...emptyScan, image: inputData.image }, secrets: [] as SecretFinding[], hardeningFiles: [] }
+    }
+
+    const scan: ImageScan = inputData.built
+      ? await trivyScanImage(inputData.image, inputData.sessionId)
+      : { ...emptyScan, source: 'no-image-built', image: inputData.image }
+    const secrets: SecretFinding[] = await secretScan(inputData.workspace)
+    const generated = await generateHardeningFiles(inputData.workspace, inputData.analysis)
+    await writeSecurityFixes(inputData.workspace, scan, secrets)
+
+    const findings = scan.critical > 0 || secrets.length > 0
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'harden',
+      status: findings ? 'findings' : 'clean',
+      detail: `cve=${scan.total} (crit=${scan.critical}) secrets=${secrets.length} scan=${scan.source}`,
+    })
+
+    return {
+      ...inputData,
+      scan,
+      secrets,
+      hardeningFiles: [...generated.map((f) => f.path), 'SECURITY-FIXES.md'],
+    }
   },
 })
 
 const deliver = createStep({
   id: 'deliver',
-  description: 'Package the production-ready workspace as a tar.gz bundle.',
-  inputSchema: verifyOut,
+  description: 'Write the readiness report and package the production-ready workspace as a tar.gz bundle.',
+  inputSchema: hardenOut,
   outputSchema: z.object({
     sessionId: z.string(),
     status: z.string(),
@@ -270,6 +340,11 @@ const deliver = createStep({
     buildSkipped: z.boolean(),
     smokePassed: z.boolean(),
     files: z.array(z.string()),
+    cveTotal: z.number(),
+    cveCritical: z.number(),
+    cveHigh: z.number(),
+    secretsFound: z.number(),
+    readinessReport: z.string(),
     result: z.string(),
   }),
   execute: async ({ inputData }) => {
@@ -287,13 +362,40 @@ const deliver = createStep({
         buildSkipped: true,
         smokePassed: false,
         files: [],
+        cveTotal: 0,
+        cveCritical: 0,
+        cveHigh: 0,
+        secretsFound: 0,
+        readinessReport: '',
         result: 'No actions executed.',
       }
     }
 
+    const readinessReport = await writeReadinessReport({
+      workspace: inputData.workspace,
+      source: inputData.source,
+      origin: inputData.origin,
+      analysis: inputData.analysis,
+      image: inputData.image,
+      built: inputData.built,
+      buildSkipped: inputData.buildSkipped,
+      smokePassed: inputData.smokePassed,
+      smokeRan: inputData.smokeRan,
+      httpStatus: inputData.httpStatus,
+      scan: inputData.scan,
+      secrets: inputData.secrets,
+      files: [
+        ...inputData.files.map((f) => f.path),
+        ...inputData.hardeningFiles,
+        'PRODUCTION-READINESS.md',
+      ],
+    })
+
     const { bundle, sizeBytes } = await createBundle(inputData.workspace, inputData.sessionId)
     const status = inputData.smokePassed
-      ? 'completed'
+      ? inputData.scan.critical > 0
+        ? 'completed-with-critical-findings'
+        : 'completed'
       : inputData.built
         ? 'degraded-build-not-verified'
         : inputData.buildSkipped
@@ -319,17 +421,26 @@ const deliver = createStep({
       built: inputData.built,
       buildSkipped: inputData.buildSkipped,
       smokePassed: inputData.smokePassed,
-      files: inputData.files.map((f) => f.path),
+      files: [
+        ...inputData.files.map((f) => f.path),
+        ...inputData.hardeningFiles,
+        'PRODUCTION-READINESS.md',
+      ],
+      cveTotal: inputData.scan.total,
+      cveCritical: inputData.scan.critical,
+      cveHigh: inputData.scan.high,
+      secretsFound: inputData.secrets.length,
+      readinessReport,
       result: inputData.buildSkipped
-        ? `Bundle ready at ${bundle}. Start Docker Desktop, then: docker compose -f docker-compose.prod.yml up --build`
-        : `Bundle ready at ${bundle}. Image: ${inputData.image}. Smoke test: ${inputData.smokePassed ? 'passed' : 'failed — check workspace logs'}.`,
+        ? `Bundle ready at ${bundle} (build + CVE scan skipped — Docker daemon unavailable). Secrets scan found ${inputData.secrets.length} potential secret(s) — see SECURITY-FIXES.md. Start Docker Desktop, then: docker compose -f docker-compose.prod.yml up --build`
+        : `Bundle ready at ${bundle}. Image: ${inputData.image}. Smoke test: ${inputData.smokePassed ? 'passed' : 'failed — check workspace logs'}. CVEs: ${inputData.scan.critical} critical / ${inputData.scan.high} high. Secrets: ${inputData.secrets.length}. See PRODUCTION-READINESS.md.`,
     }
   },
 })
 
 export const repoToProductionWorkflow = createWorkflow({
   id: 'repo-to-production-workflow',
-  description: 'Intake a GitHub repo or local folder, detect its stack, generate production files, build + smoke-test, and deliver a bundle.',
+  description: 'Intake a GitHub repo or local folder, detect its stack, generate production files, build + smoke-test, harden (CVE/secrets scan, healthcheck, fix proposals), and deliver a bundle with a readiness report.',
   inputSchema: z.object({ source: z.string().min(1) }),
   outputSchema: z.object({
     sessionId: z.string(),
@@ -344,6 +455,11 @@ export const repoToProductionWorkflow = createWorkflow({
     buildSkipped: z.boolean(),
     smokePassed: z.boolean(),
     files: z.array(z.string()),
+    cveTotal: z.number(),
+    cveCritical: z.number(),
+    cveHigh: z.number(),
+    secretsFound: z.number(),
+    readinessReport: z.string(),
     result: z.string(),
   }),
 })
@@ -355,5 +471,6 @@ export const repoToProductionWorkflow = createWorkflow({
   .then(transform)
   .then(build)
   .then(verify)
+  .then(harden)
   .then(deliver)
   .commit()

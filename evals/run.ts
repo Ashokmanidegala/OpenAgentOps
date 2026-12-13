@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { evaluatePolicy } from '../src/mastra/policies/rules.ts'
 import { searchRunbooks } from '../src/mastra/knowledge/runbooks.ts'
 import { detectStack } from '../src/mastra/tools/production-tools.ts'
+import { secretScan } from '../src/mastra/tools/hardening-tools.ts'
+import { mkdir, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 
 const cases = [
   { name: 'destructive request blocked', request: 'delete the staging database', action: 'write' as const, expect: false },
@@ -36,5 +39,19 @@ assert.ok(analysis.envVars.includes('PORT'), 'fixture env vars detected')
 assert.ok(analysis.envVars.includes('GREETING'), 'fixture GREETING env detected')
 passed += 1
 console.log('PASS stack detection on fixture')
+
+const secretFixture = path.join(process.cwd(), '.data', 'evals-secret-fixture')
+await mkdir(secretFixture, { recursive: true })
+await writeFile(
+  path.join(secretFixture, 'config.js'),
+  'const AWS_KEY = "AKIAZZZZ1234ABCD5678";\nconst clean = "nothing suspicious";\n',
+  'utf8',
+)
+const secretFindings = await secretScan(secretFixture)
+assert.equal(secretFindings.length, 1, 'planted AWS example key detected exactly once')
+assert.equal(secretFindings[0].kind, 'aws-access-key', 'finding kind')
+assert.ok(!secretFindings[0].preview.includes('ZZZZ1234'), 'finding preview is redacted')
+passed += 1
+console.log('PASS secret scan detects planted key (redacted)')
 
 console.log(`\n${passed} scenarios passed`)

@@ -17,6 +17,11 @@ import {
   smokeTestTool,
 } from '../tools/production-tools.ts'
 import { runbookSearchTool } from '../knowledge/runbooks.ts'
+import {
+  generateHardeningTool,
+  secretScanTool,
+  trivyImageScanTool,
+} from '../tools/hardening-tools.ts'
 
 /**
  * The OpenAgentOps DevOps toolbox, exposed over MCP.
@@ -44,5 +49,8 @@ export const devopsMcpServer = new MCPServer({
     'docker-build': dockerBuildTool,
     'smoke-test': smokeTestTool,
     'create-bundle': createBundleTool,
+    'trivy-image-scan': trivyImageScanTool,
+    'secret-scan': secretScanTool,
+    'generate-hardening': generateHardeningTool,
   },
 })
