@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { evaluatePolicy } from '../src/mastra/policies/rules.ts'
 import { searchRunbooks } from '../src/mastra/knowledge/runbooks.ts'
+import { detectStack } from '../src/mastra/tools/production-tools.ts'
 
 const cases = [
   { name: 'destructive request blocked', request: 'delete the staging database', action: 'write' as const, expect: false },
@@ -26,5 +27,14 @@ const canary = await searchRunbooks('deploy canary rollout')
 assert.equal(canary[0]?.id, 'deploy-canary', 'canary runbook retrieval')
 passed += 1
 console.log('PASS runbook retrieval')
+
+const analysis = await detectStack(new URL('./fixtures/sample-app', import.meta.url).pathname.replace(/^\//, ''))
+assert.equal(analysis.runtime, 'node', 'fixture detected as node')
+assert.equal(analysis.entry, 'server.js', 'fixture entry detected')
+assert.equal(analysis.port, 3000, 'fixture port detected')
+assert.ok(analysis.envVars.includes('PORT'), 'fixture env vars detected')
+assert.ok(analysis.envVars.includes('GREETING'), 'fixture GREETING env detected')
+passed += 1
+console.log('PASS stack detection on fixture')
 
 console.log(`\n${passed} scenarios passed`)

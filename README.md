@@ -6,7 +6,8 @@ Built with **Mastra** (TypeScript, Apache 2.0) and designed around a small CPU-o
 ## What is implemented
 
 - **8 registered agents** — Supervisor, Knowledge, Code/IaC, Release, Deploy, SRE, Security, FinOps
-- **2 durable workflows** — change delivery and incident response, both with human approval gates
+- **3 durable workflows** — change delivery, incident response, and repo → production intake, all with human approval gates
+- **Repo → production pipeline** — give it a GitHub URL or local folder; it clones into an isolated workspace, detects the stack, generates Dockerfile/compose, builds the image, smoke-tests it, and bundles the result
 - **Policy engine** — OPA/Rego when available, identical TypeScript rules offline
 - **Local RAG** — four markdown runbooks with deterministic keyword retrieval (no embedding model needed)
 - **DevOps tools** — OpenTofu plan summary, build proposal, Trivy scan, GitOps proposal, Prometheus SLO query, cost report
@@ -77,6 +78,26 @@ npm run services:observability  # Prometheus on :9090
 npm run services:git            # Gitea on :3000
 docker compose --profile vector up -d   # Qdrant on :6333 (later RAG upgrade)
 ```
+
+## Repo → production (Phase 1)
+
+```
+source → intake → analyze → plan → guard → approve → transform → build → verify → deliver
+(GitHub URL    clone/copy  stack      LLM      OPA     human     Dockerfile  docker  HTTP    tar.gz
+ or local dir)  workspace   detection  plan             gate      + compose   build   smoke   bundle
+```
+
+```bash
+npm run demo:repo -- https://github.com/<user>/<repo>   # or a local folder path
+npm run evals:production                                # e2e on the sample fixture
+```
+
+Workspaces land in `.data/workspaces/<session>/repo`, bundles in
+`.data/bundles/<session>-production.tar.gz`. Generated files never overwrite
+existing ones (`Dockerfile.openagentops` if a Dockerfile already exists).
+Build/smoke run when the Docker daemon is up; otherwise the bundle is still
+delivered with `buildSkipped: true`. Run the bundle with
+`docker compose -f docker-compose.prod.yml up --build`.
 
 ## MCP connection
 

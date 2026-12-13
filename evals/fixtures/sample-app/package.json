@@ -1,0 +1,9 @@
+{
+  "name": "sample-api",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal fixture app for OpenAgentOps productionization evals",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

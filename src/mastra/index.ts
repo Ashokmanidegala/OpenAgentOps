@@ -8,6 +8,7 @@ import { listDevopsMcpTools, projectRoot } from './mcp/client.ts'
 import { devopsMcpServer } from './mcp/server.ts'
 import { changeWorkflow } from './workflows/change-workflow.ts'
 import { incidentWorkflow } from './workflows/incident-workflow.ts'
+import { repoToProductionWorkflow } from './workflows/repo-to-production-workflow.ts'
 
 export { disconnectMcp, listDevopsMcpTools } from './mcp/client.ts'
 export { devopsMcpServer } from './mcp/server.ts'
@@ -32,7 +33,7 @@ const mcpTools = await listDevopsMcpTools()
 
 export const mastra = new Mastra({
   agents: createAgents(mcpTools, memory),
-  workflows: { changeWorkflow, incidentWorkflow },
+  workflows: { changeWorkflow, incidentWorkflow, repoToProductionWorkflow },
   // Exposes the DevOps tools to external MCP clients at
   // /api/mcp/openagentops-devops/mcp when the Mastra server runs.
   mcpServers: { devops: devopsMcpServer },

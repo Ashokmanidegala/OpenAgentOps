@@ -1,0 +1,359 @@
+import { createStep, createWorkflow } from '@mastra/core/workflows'
+import { z } from 'zod'
+import { appendAudit } from '../audit.ts'
+import { checkPolicy } from '../policies/opa.ts'
+import {
+  createBundle,
+  detectStack,
+  dockerBuild,
+  generateProductionFiles,
+  intakeRepo,
+  smokeTest,
+  type StackAnalysis,
+} from '../tools/production-tools.ts'
+
+const planSchema = z.object({
+  summary: z.string(),
+  steps: z.array(z.string()).max(5),
+  risk: z.enum(['low', 'medium', 'high']),
+})
+type Plan = z.infer<typeof planSchema>
+
+const analysisSchema = z.object({
+  runtime: z.string(),
+  framework: z.string(),
+  entry: z.string(),
+  port: z.number(),
+  serviceName: z.string(),
+  envVars: z.array(z.string()),
+  signals: z.array(z.string()),
+  hasDockerfile: z.boolean(),
+  startCommand: z.string(),
+})
+
+const intakeOut = z.object({
+  source: z.string(),
+  sessionId: z.string(),
+  workspace: z.string(),
+  repoName: z.string(),
+  origin: z.string(),
+})
+const analyzeOut = intakeOut.extend({ analysis: analysisSchema })
+const planOut = analyzeOut.extend({ plan: planSchema })
+const guardOut = planOut.extend({ allowed: z.boolean(), reasons: z.array(z.string()) })
+const approveOut = guardOut.extend({ approved: z.boolean(), approvalNote: z.string() })
+const transformOut = approveOut.extend({
+  files: z.array(z.object({ path: z.string(), description: z.string() })),
+  dockerfileName: z.string(),
+})
+const buildOut = transformOut.extend({
+  image: z.string(),
+  built: z.boolean(),
+  buildSkipped: z.boolean(),
+})
+const verifyOut = buildOut.extend({
+  smokePassed: z.boolean(),
+  smokeRan: z.boolean(),
+})
+const deliverOut = transformOut.extend({
+  image: z.string(),
+  built: z.boolean(),
+  buildSkipped: z.boolean(),
+  smokePassed: z.boolean(),
+  smokeRan: z.boolean(),
+  bundle: z.string(),
+  bundleBytes: z.number(),
+})
+
+const intake = createStep({
+  id: 'intake',
+  description: 'Clone a GitHub repo or copy a local folder into an isolated workspace.',
+  inputSchema: z.object({ source: z.string().min(1) }),
+  outputSchema: intakeOut,
+  execute: async ({ inputData }) => {
+    const sessionId = `rpo-${Date.now().toString(36)}`
+    const { workspace, repoName, origin } = await intakeRepo(inputData.source, sessionId)
+    await appendAudit({
+      sessionId,
+      stage: 'intake',
+      status: origin,
+      detail: `${inputData.source} -> ${repoName}`,
+    })
+    return { source: inputData.source, sessionId, workspace, repoName, origin }
+  },
+})
+
+const analyze = createStep({
+  id: 'analyze',
+  description: 'Detect runtime, framework, entrypoint, port and env vars.',
+  inputSchema: intakeOut,
+  outputSchema: analyzeOut,
+  execute: async ({ inputData }) => {
+    const analysis: StackAnalysis = await detectStack(inputData.workspace)
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'analyze',
+      status: analysis.runtime,
+      detail: `${analysis.framework} entry=${analysis.entry} port=${analysis.port} env=${analysis.envVars.length}`,
+    })
+    return { ...inputData, analysis }
+  },
+})
+
+const plan = createStep({
+  id: 'plan',
+  description: 'Supervisor produces a bounded productionization plan.',
+  inputSchema: analyzeOut,
+  outputSchema: planOut,
+  execute: async ({ inputData, mastra }) => {
+    const a = inputData.analysis
+    const fallback: Plan = {
+      summary: `Productionize ${inputData.repoName} (${a.runtime}/${a.framework}) on port ${a.port}`,
+      steps: [
+        'generate Dockerfile and production compose',
+        'build the image',
+        'smoke-test the running container',
+        'bundle the production-ready project',
+      ],
+      risk: a.runtime === 'unknown' ? 'high' : 'low',
+    }
+    let proposed: Plan = fallback
+
+    const agent = mastra?.getAgentById('supervisor')
+    if (agent) {
+      try {
+        const response = await agent.generate(
+          `Productionize this project. Runtime: ${a.runtime}, framework: ${a.framework}, entry: ${a.entry}, port: ${a.port}, env vars: ${a.envVars.join(', ') || 'none'}. Return a short plan.`,
+          { structuredOutput: { schema: planSchema } },
+        )
+        if (response.object) proposed = response.object
+      } catch {
+        // Model unreachable — deterministic fallback already set.
+      }
+    }
+
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'plan',
+      status: proposed === fallback ? 'fallback' : 'planned',
+      detail: proposed.summary,
+    })
+    return { ...inputData, plan: proposed }
+  },
+})
+
+const guard = createStep({
+  id: 'guard',
+  description: 'OPA policy gate before any files are generated.',
+  inputSchema: planOut,
+  outputSchema: guardOut,
+  execute: async ({ inputData }) => {
+    const decision = await checkPolicy({
+      request: `productionize ${inputData.source}`,
+      agent: 'code-iac',
+      action: 'write',
+      risk: inputData.plan.risk,
+    })
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'guard',
+      status: decision.allowed ? 'allowed' : 'blocked',
+      detail: decision.reasons.join(' '),
+    })
+    return { ...inputData, allowed: decision.allowed, reasons: decision.reasons }
+  },
+})
+
+const approve = createStep({
+  id: 'approve',
+  description: 'Suspend for human approval of the productionization plan.',
+  inputSchema: guardOut,
+  resumeSchema: z.object({ approved: z.boolean(), note: z.string().optional() }),
+  suspendSchema: z.object({ reason: z.string(), summary: z.string(), runtime: z.string() }),
+  outputSchema: approveOut,
+  execute: async ({ inputData, resumeData, suspend }) => {
+    if (!inputData.allowed) {
+      return { ...inputData, approved: false, approvalNote: 'blocked by policy' }
+    }
+    if (resumeData?.approved === undefined) {
+      return await suspend({
+        reason: 'Approve generating production files and building an image',
+        summary: inputData.plan.summary,
+        runtime: `${inputData.analysis.runtime}/${inputData.analysis.framework}`,
+      })
+    }
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'approve',
+      status: resumeData.approved ? 'approved' : 'rejected',
+      detail: resumeData.note,
+    })
+    return { ...inputData, approved: resumeData.approved, approvalNote: resumeData.note ?? '' }
+  },
+})
+
+const emptyTransform = { files: [], dockerfileName: '' }
+
+const transform = createStep({
+  id: 'transform',
+  description: 'Generate Dockerfile, compose, .dockerignore and env example into the workspace.',
+  inputSchema: approveOut,
+  outputSchema: transformOut,
+  execute: async ({ inputData }) => {
+    if (!inputData.approved) return { ...inputData, ...emptyTransform }
+    const result = await generateProductionFiles(inputData.workspace, inputData.analysis)
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'transform',
+      status: 'generated',
+      detail: result.files.map((f) => f.path).join(', '),
+    })
+    return { ...inputData, files: result.files, dockerfileName: result.dockerfileName }
+  },
+})
+
+const build = createStep({
+  id: 'build',
+  description: 'Build the production image with Docker (skipped when daemon is down).',
+  inputSchema: transformOut,
+  outputSchema: buildOut,
+  execute: async ({ inputData }) => {
+    const image = `openagentops/${inputData.analysis.serviceName}:${inputData.sessionId.slice(4)}`
+    if (!inputData.approved || !inputData.dockerfileName) {
+      return { ...inputData, image, built: false, buildSkipped: true }
+    }
+    const result = await dockerBuild(inputData.workspace, inputData.dockerfileName, image)
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'build',
+      status: result.skipped ? 'skipped-no-daemon' : result.built ? 'success' : 'failed',
+      detail: image,
+    })
+    return { ...inputData, image, built: result.built, buildSkipped: result.skipped }
+  },
+})
+
+const verify = createStep({
+  id: 'verify',
+  description: 'Smoke-test the built image over HTTP.',
+  inputSchema: buildOut,
+  outputSchema: verifyOut,
+  execute: async ({ inputData }) => {
+    if (!inputData.approved || !inputData.built) {
+      return { ...inputData, smokePassed: false, smokeRan: false }
+    }
+    const result = await smokeTest(inputData.image, inputData.analysis.port, inputData.sessionId)
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'verify',
+      status: result.passed ? 'success' : 'failed',
+      detail: `http=${result.httpStatus}`,
+    })
+    return { ...inputData, smokePassed: result.passed, smokeRan: result.ran }
+  },
+})
+
+const deliver = createStep({
+  id: 'deliver',
+  description: 'Package the production-ready workspace as a tar.gz bundle.',
+  inputSchema: verifyOut,
+  outputSchema: z.object({
+    sessionId: z.string(),
+    status: z.string(),
+    summary: z.string(),
+    runtime: z.string(),
+    bundle: z.string(),
+    bundleBytes: z.number(),
+    workspace: z.string(),
+    image: z.string(),
+    built: z.boolean(),
+    buildSkipped: z.boolean(),
+    smokePassed: z.boolean(),
+    files: z.array(z.string()),
+    result: z.string(),
+  }),
+  execute: async ({ inputData }) => {
+    if (!inputData.approved) {
+      return {
+        sessionId: inputData.sessionId,
+        status: !inputData.allowed ? 'blocked' : 'rejected',
+        summary: inputData.plan.summary,
+        runtime: `${inputData.analysis.runtime}/${inputData.analysis.framework}`,
+        bundle: '',
+        bundleBytes: 0,
+        workspace: inputData.workspace,
+        image: inputData.image,
+        built: false,
+        buildSkipped: true,
+        smokePassed: false,
+        files: [],
+        result: 'No actions executed.',
+      }
+    }
+
+    const { bundle, sizeBytes } = await createBundle(inputData.workspace, inputData.sessionId)
+    const status = inputData.smokePassed
+      ? 'completed'
+      : inputData.built
+        ? 'degraded-build-not-verified'
+        : inputData.buildSkipped
+          ? 'completed-build-skipped'
+          : 'degraded-build-failed'
+
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'deliver',
+      status,
+      detail: bundle,
+    })
+
+    return {
+      sessionId: inputData.sessionId,
+      status,
+      summary: inputData.plan.summary,
+      runtime: `${inputData.analysis.runtime}/${inputData.analysis.framework}`,
+      bundle,
+      bundleBytes: sizeBytes,
+      workspace: inputData.workspace,
+      image: inputData.image,
+      built: inputData.built,
+      buildSkipped: inputData.buildSkipped,
+      smokePassed: inputData.smokePassed,
+      files: inputData.files.map((f) => f.path),
+      result: inputData.buildSkipped
+        ? `Bundle ready at ${bundle}. Start Docker Desktop, then: docker compose -f docker-compose.prod.yml up --build`
+        : `Bundle ready at ${bundle}. Image: ${inputData.image}. Smoke test: ${inputData.smokePassed ? 'passed' : 'failed — check workspace logs'}.`,
+    }
+  },
+})
+
+export const repoToProductionWorkflow = createWorkflow({
+  id: 'repo-to-production-workflow',
+  description: 'Intake a GitHub repo or local folder, detect its stack, generate production files, build + smoke-test, and deliver a bundle.',
+  inputSchema: z.object({ source: z.string().min(1) }),
+  outputSchema: z.object({
+    sessionId: z.string(),
+    status: z.string(),
+    summary: z.string(),
+    runtime: z.string(),
+    bundle: z.string(),
+    bundleBytes: z.number(),
+    workspace: z.string(),
+    image: z.string(),
+    built: z.boolean(),
+    buildSkipped: z.boolean(),
+    smokePassed: z.boolean(),
+    files: z.array(z.string()),
+    result: z.string(),
+  }),
+})
+  .then(intake)
+  .then(analyze)
+  .then(plan)
+  .then(guard)
+  .then(approve)
+  .then(transform)
+  .then(build)
+  .then(verify)
+  .then(deliver)
+  .commit()

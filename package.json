@@ -12,6 +12,8 @@
     "demo": "node --env-file-if-exists=.env demo.ts",
     "evals": "node --env-file-if-exists=.env evals/run.ts",
     "check:mcp": "node --env-file-if-exists=.env evals/check-mcp.ts",
+    "demo:repo": "node --env-file-if-exists=.env demo-repo.ts",
+    "evals:production": "node --env-file-if-exists=.env evals/production-e2e.ts",
     "services:policy": "docker compose --profile policy up -d",
     "services:observability": "docker compose --profile observability up -d",
     "services:git": "docker compose --profile git up -d",

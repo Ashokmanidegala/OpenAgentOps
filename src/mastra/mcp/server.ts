@@ -8,6 +8,14 @@ import {
   trivyScanTool,
 } from '../tools/devops-tools.ts'
 import { inspectRepoTool } from '../tools/inspect-repo.ts'
+import {
+  cloneRepoTool,
+  createBundleTool,
+  detectStackTool,
+  dockerBuildTool,
+  generateProductionTool,
+  smokeTestTool,
+} from '../tools/production-tools.ts'
 import { runbookSearchTool } from '../knowledge/runbooks.ts'
 
 /**
@@ -30,5 +38,11 @@ export const devopsMcpServer = new MCPServer({
     'query-slo': sloTool,
     'cost-report': costTool,
     'search-runbooks': runbookSearchTool,
+    'clone-repo': cloneRepoTool,
+    'detect-stack': detectStackTool,
+    'generate-production': generateProductionTool,
+    'docker-build': dockerBuildTool,
+    'smoke-test': smokeTestTool,
+    'create-bundle': createBundleTool,
   },
 })
