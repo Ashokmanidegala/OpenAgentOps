@@ -55,7 +55,10 @@ export const runbookSearchTool = createTool({
     ),
   }),
   execute: async ({ query }) => {
-    const results = await searchRunbooks(query)
+    // Vector search first (LibSQL/Qdrant + Gemini embeddings), keyword fallback.
+    // Dynamic import avoids a module cycle with rag.ts.
+    const { searchRunbooksHybrid } = await import('./rag.ts')
+    const results = await searchRunbooksHybrid(query)
     return {
       results: results.map((runbook) => ({
         id: runbook.id,

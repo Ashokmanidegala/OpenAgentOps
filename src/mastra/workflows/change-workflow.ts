@@ -12,6 +12,19 @@ import {
   trivyScan,
 } from '../tools/devops-tools.ts'
 
+/** Bound LLM calls so a hung provider falls back instead of stalling the run. */
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`LLM call timed out after ${ms}ms`)), ms)
+  })
+  try {
+    return await Promise.race([promise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const planSchema = z.object({
   summary: z.string(),
   steps: z.array(z.string()).max(5),
@@ -100,9 +113,12 @@ const plan = createStep({
     if (agent) {
       try {
         const context = inputData.runbooks.map((r) => r.title).join(', ')
-        const response = await agent.generate(
-          `Change request: ${inputData.request}\nRelevant runbooks: ${context}\nReturn a short read-only plan.`,
-          { structuredOutput: { schema: planSchema } },
+        const response = await withTimeout(
+          agent.generate(
+            `Change request: ${inputData.request}\nRelevant runbooks: ${context}\nReturn a short read-only plan.`,
+            { structuredOutput: { schema: planSchema } },
+          ),
+          45_000,
         )
         if (response.object) proposed = response.object
       } catch {

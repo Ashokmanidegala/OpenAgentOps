@@ -123,6 +123,11 @@ for free-tier). Deploy target comes from `.env` (`AWS_DEPLOY_HOST`,
 deployed and answering HTTP 200 on the instance. Tear down with
 `tofu destroy` in `infra/aws`.
 
+**Polish (Phase 5)**
+- **Custom UI** at `/ui` on the Mastra server: paste a repo URL, toggle PR/AWS, approve at the gate, watch status by polling, download the bundle. Async jobs (`/ui/api/run|status|approve|bundles`) keep long builds off the server request timeout
+- **Vector RAG** — runbooks embedded with Gemini (`gemini-embedding-001`) into LibSQLVector by default or Qdrant when `QDRANT_URL` is set (`npm run rag:index`); `search-runbooks` uses hybrid vector→keyword fallback. Docker not required for the default store
+- **Scored evals** (`npm run evals:scored`) — Supervisor scenarios scored deterministically (schema validity, step bounds, risk sanity, destructive-request handling), each call bounded by a 45–60s timeout with fallback
+
 **Delivery (Phase 3)** — the transform step also generates
 `.github/workflows/ci.yml` (test → build → Trivy scan → GHCR push on main)
 and `argocd/application.yaml` + `k8s/` manifests. A final `deliver-pr` step

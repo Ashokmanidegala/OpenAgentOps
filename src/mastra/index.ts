@@ -9,6 +9,7 @@ import { devopsMcpServer } from './mcp/server.ts'
 import { changeWorkflow } from './workflows/change-workflow.ts'
 import { incidentWorkflow } from './workflows/incident-workflow.ts'
 import { repoToProductionWorkflow } from './workflows/repo-to-production-workflow.ts'
+import { uiApproveRoute, uiBundleRoute, uiPageRoute, uiRunRoute, uiStatusRoute } from './ui/routes.ts'
 
 export { disconnectMcp, listDevopsMcpTools } from './mcp/client.ts'
 export { devopsMcpServer } from './mcp/server.ts'
@@ -39,6 +40,8 @@ export const mastra = new Mastra({
   mcpServers: { devops: devopsMcpServer },
   storage,
   memory: { default: memory },
+  // Custom product UI at /ui (repo → production pipeline front-end)
+  server: { apiRoutes: [uiPageRoute, uiRunRoute, uiStatusRoute, uiApproveRoute, uiBundleRoute] },
 })
 
 export { memory }

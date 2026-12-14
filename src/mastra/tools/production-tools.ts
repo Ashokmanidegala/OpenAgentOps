@@ -27,14 +27,26 @@ export async function intakeRepo(source: string, sessionId: string) {
   await mkdir(path.dirname(workspace), { recursive: true })
 
   const isUrl = /^(https:\/\/|http:\/\/|git@)/.test(source)
-  const isLocalPath = !isUrl && (await stat(source).then((s) => s.isDirectory()).catch(() => false))
+  // Bundled servers run with cwd=.mastra/output — resolve relative paths
+  // against the project root as a fallback.
+  const localCandidates = [source, path.join(projectRoot, source)]
+  let resolvedLocal: string | null = null
+  if (!isUrl) {
+    for (const candidate of localCandidates) {
+      const isDir = await stat(candidate).then((s) => s.isDirectory()).catch(() => false)
+      if (isDir) {
+        resolvedLocal = path.resolve(candidate)
+        break
+      }
+    }
+  }
 
-  if (isLocalPath) {
-    await cp(path.resolve(source), workspace, {
+  if (resolvedLocal) {
+    await cp(resolvedLocal, workspace, {
       recursive: true,
       filter: (src) => !IGNORED_DIRS.has(path.basename(src)),
     })
-    return { workspace, repoName: sanitizeName(path.basename(path.resolve(source))), origin: 'local-copy' }
+    return { workspace, repoName: sanitizeName(path.basename(resolvedLocal)), origin: 'local-copy' }
   }
 
   if (!isUrl) {

@@ -13,6 +13,8 @@
     "evals": "node --env-file-if-exists=.env evals/run.ts",
     "check:mcp": "node --env-file-if-exists=.env evals/check-mcp.ts",
     "demo:repo": "node --env-file-if-exists=.env demo-repo.ts",
+    "rag:index": "node --env-file-if-exists=.env scripts/rag-index.ts",
+    "evals:scored": "node --env-file-if-exists=.env evals/scored.ts",
     "evals:production": "node --env-file-if-exists=.env evals/production-e2e.ts",
     "services:policy": "docker compose --profile policy up -d",
     "services:observability": "docker compose --profile observability up -d",
@@ -29,6 +31,7 @@
     "@mastra/libsql": "^1.34.0",
     "@mastra/mcp": "^2.13.0",
     "@mastra/memory": "^1.44.0",
+    "@mastra/qdrant": "^1.1.8",
     "zod": "^4.0.0"
   }
 }

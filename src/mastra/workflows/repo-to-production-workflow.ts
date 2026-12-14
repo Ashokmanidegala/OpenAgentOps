@@ -23,6 +23,19 @@ import {
 import { generateArgoCd, generateCi, pushPr } from '../tools/delivery-tools.ts'
 import { deployBundleAws } from '../tools/aws-tools.ts'
 
+/** Bound LLM calls so a hung provider falls back instead of stalling the run. */
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`LLM call timed out after ${ms}ms`)), ms)
+  })
+  try {
+    return await Promise.race([promise, timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 const planSchema = z.object({
   summary: z.string(),
   steps: z.array(z.string()).max(5),
@@ -166,9 +179,12 @@ const plan = createStep({
     const agent = mastra?.getAgentById('supervisor')
     if (agent) {
       try {
-        const response = await agent.generate(
-          `Productionize this project. Runtime: ${a.runtime}, framework: ${a.framework}, entry: ${a.entry}, port: ${a.port}, env vars: ${a.envVars.join(', ') || 'none'}. Return a short plan.`,
-          { structuredOutput: { schema: planSchema } },
+        const response = await withTimeout(
+          agent.generate(
+            `Productionize this project. Runtime: ${a.runtime}, framework: ${a.framework}, entry: ${a.entry}, port: ${a.port}, env vars: ${a.envVars.join(', ') || 'none'}. Return a short plan.`,
+            { structuredOutput: { schema: planSchema } },
+          ),
+          45_000,
         )
         if (response.object) proposed = response.object
       } catch {
