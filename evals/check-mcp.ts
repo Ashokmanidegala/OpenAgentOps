@@ -32,6 +32,8 @@ try {
     'devops_generate-ci',
     'devops_generate-argocd',
     'devops_push-pr',
+    'devops_deploy-aws',
+    'devops_aws-status',
   ]
   for (const name of expected) {
     assert.ok(tools[name], `MCP tool present: ${name}`)

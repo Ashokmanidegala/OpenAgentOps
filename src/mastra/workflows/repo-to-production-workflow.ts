@@ -21,6 +21,7 @@ import {
   type SecretFinding,
 } from '../tools/hardening-tools.ts'
 import { generateArgoCd, generateCi, pushPr } from '../tools/delivery-tools.ts'
+import { deployBundleAws } from '../tools/aws-tools.ts'
 
 const planSchema = z.object({
   summary: z.string(),
@@ -48,6 +49,7 @@ const intakeOut = z.object({
   repoName: z.string(),
   origin: z.string(),
   openPr: z.boolean(),
+  deployAws: z.boolean(),
 })
 const analyzeOut = intakeOut.extend({ analysis: analysisSchema })
 const planOut = analyzeOut.extend({ plan: planSchema })
@@ -102,7 +104,7 @@ const deliverOut = transformOut.extend({
 const intake = createStep({
   id: 'intake',
   description: 'Clone a GitHub repo or copy a local folder into an isolated workspace.',
-  inputSchema: z.object({ source: z.string().min(1), openPr: z.boolean().optional() }),
+  inputSchema: z.object({ source: z.string().min(1), openPr: z.boolean().optional(), deployAws: z.boolean().optional() }),
   outputSchema: intakeOut,
   execute: async ({ inputData }) => {
     const sessionId = `rpo-${Date.now().toString(36)}`
@@ -113,7 +115,15 @@ const intake = createStep({
       status: origin,
       detail: `${inputData.source} -> ${repoName}`,
     })
-    return { source: inputData.source, sessionId, workspace, repoName, origin, openPr: inputData.openPr ?? false }
+    return {
+      source: inputData.source,
+      sessionId,
+      workspace,
+      repoName,
+      origin,
+      openPr: inputData.openPr ?? false,
+      deployAws: inputData.deployAws ?? false,
+    }
   },
 })
 
@@ -335,6 +345,9 @@ const deliver = createStep({
   outputSchema: z.object({
     source: z.string(),
     openPr: z.boolean(),
+    deployAws: z.boolean(),
+    serviceName: z.string(),
+    port: z.number(),
     sessionId: z.string(),
     status: z.string(),
     summary: z.string(),
@@ -359,6 +372,9 @@ const deliver = createStep({
       return {
         source: inputData.source,
         openPr: inputData.openPr,
+        deployAws: inputData.deployAws,
+        serviceName: inputData.analysis.serviceName,
+        port: inputData.analysis.port,
         sessionId: inputData.sessionId,
         status: !inputData.allowed ? 'blocked' : 'rejected',
         summary: inputData.plan.summary,
@@ -421,6 +437,9 @@ const deliver = createStep({
     return {
       source: inputData.source,
       openPr: inputData.openPr,
+      deployAws: inputData.deployAws,
+      serviceName: inputData.analysis.serviceName,
+      port: inputData.analysis.port,
       sessionId: inputData.sessionId,
       status,
       summary: inputData.plan.summary,
@@ -452,6 +471,9 @@ const deliver = createStep({
 const deliverOutSchema = z.object({
   source: z.string(),
   openPr: z.boolean(),
+  deployAws: z.boolean(),
+  serviceName: z.string(),
+  port: z.number(),
   sessionId: z.string(),
   status: z.string(),
   summary: z.string(),
@@ -472,14 +494,16 @@ const deliverOutSchema = z.object({
   result: z.string(),
 })
 
+const finalOutSchema = deliverOutSchema.extend({
+  prUrl: z.string(),
+  prReason: z.string(),
+})
+
 const deliverPr = createStep({
   id: 'deliver-pr',
   description: 'Optionally commit generated files to a feature branch and open a GitHub PR. Bundle delivery remains the fallback.',
   inputSchema: deliverOutSchema,
-  outputSchema: deliverOutSchema.extend({
-    prUrl: z.string(),
-    prReason: z.string(),
-  }),
+  outputSchema: finalOutSchema,
   execute: async ({ inputData }) => {
     const skip = (prReason: string) => ({ ...inputData, prUrl: '', prReason })
     if (inputData.status === 'blocked' || inputData.status === 'rejected') return skip('not-approved')
@@ -517,15 +541,59 @@ const deliverPr = createStep({
   },
 })
 
+const deployAwsStep = createStep({
+  id: 'deploy-aws',
+  description: 'Optionally deploy the bundle to EC2 over SSH and start it with Docker Compose. Requires AWS_DEPLOY_HOST + AWS_SSH_KEY.',
+  inputSchema: finalOutSchema,
+  outputSchema: finalOutSchema.extend({
+    deployed: z.boolean(),
+    deployHost: z.string(),
+    deployReason: z.string(),
+  }),
+  execute: async ({ inputData }) => {
+    const skip = (deployReason: string, deployHost = '') => ({
+      ...inputData,
+      deployed: false,
+      deployHost,
+      deployReason,
+    })
+    if (inputData.status === 'blocked' || inputData.status === 'rejected') return skip('not-approved')
+    if (!inputData.deployAws) return skip('not-requested')
+    if (!inputData.bundle) return skip('no-bundle')
+
+    const result = await deployBundleAws(
+      inputData.bundle,
+      inputData.serviceName,
+      inputData.port,
+      inputData.sessionId,
+    )
+
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'deploy-aws',
+      status: result.deployed ? 'deployed' : 'skipped-or-failed',
+      detail: result.reason,
+    })
+
+    return { ...inputData, deployed: result.deployed, deployHost: result.host, deployReason: result.reason }
+  },
+})
+
 export const repoToProductionWorkflow = createWorkflow({
   id: 'repo-to-production-workflow',
   description: 'Intake a GitHub repo or local folder, detect its stack, generate production files + CI + ArgoCD manifests, build + smoke-test, harden (CVE/secrets scan, healthcheck, fix proposals), deliver a bundle with a readiness report, and optionally open a GitHub PR (openPr).',
-  inputSchema: z.object({ source: z.string().min(1), openPr: z.boolean().optional() }),
+  inputSchema: z.object({ source: z.string().min(1), openPr: z.boolean().optional(), deployAws: z.boolean().optional() }),
   outputSchema: z.object({
     source: z.string(),
     openPr: z.boolean(),
+    deployAws: z.boolean(),
+    serviceName: z.string(),
+    port: z.number(),
     prUrl: z.string(),
     prReason: z.string(),
+    deployed: z.boolean(),
+    deployHost: z.string(),
+    deployReason: z.string(),
     sessionId: z.string(),
     status: z.string(),
     summary: z.string(),
@@ -557,4 +625,5 @@ export const repoToProductionWorkflow = createWorkflow({
   .then(harden)
   .then(deliver)
   .then(deliverPr)
+  .then(deployAwsStep)
   .commit()

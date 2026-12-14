@@ -34,6 +34,12 @@ variable "worker_type" {
   default     = "t3.large"
 }
 
+variable "key_name" {
+  description = "EC2 key pair name for SSH grants (create with: aws ec2 create-key-pair --key-name openagentops-dev). Empty = no SSH key (SSM only)."
+  type        = string
+  default     = ""
+}
+
 variable "artifacts_bucket" {
   description = "Globally unique S3 bucket name for artifacts"
   type        = string

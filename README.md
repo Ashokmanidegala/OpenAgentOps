@@ -112,6 +112,17 @@ delivered with `buildSkipped: true`. Run the bundle with
   `PRODUCTION-READINESS.md` (stack, build/smoke results, scan counts,
   go-live checklist), both included in the bundle
 
+**AWS deploy (Phase 4)** — with `deployAws: true` the workflow's final
+`deploy-aws` step ships the bundle to EC2 over SSH and starts it with Docker
+Compose (remote health check included). Infrastructure lives in `infra/aws`
+(OpenTofu): VPC, EC2 worker(s) with Docker + Compose preinstalled, IAM role,
+private S3 bucket. Plan/apply with `scripts/aws-plan.ps1` (creates the SSH
+key pair, pins SSH to your IP /32, dev size 1× t3.medium; set `$env:WORKER_TYPE=t3.micro`
+for free-tier). Deploy target comes from `.env` (`AWS_DEPLOY_HOST`,
+`AWS_DEPLOY_USER`, `AWS_SSH_KEY`). Verified live in ap-south-1: sample app
+deployed and answering HTTP 200 on the instance. Tear down with
+`tofu destroy` in `infra/aws`.
+
 **Delivery (Phase 3)** — the transform step also generates
 `.github/workflows/ci.yml` (test → build → Trivy scan → GHCR push on main)
 and `argocd/application.yaml` + `k8s/` manifests. A final `deliver-pr` step

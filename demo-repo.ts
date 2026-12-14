@@ -12,7 +12,13 @@ const source =
 try {
   const workflow = mastra.getWorkflow('repoToProductionWorkflow')
   const run = await workflow.createRun()
-  const result = await run.start({ inputData: { source, openPr: process.env.OPEN_PR === 'true' } })
+  const result = await run.start({
+    inputData: {
+      source,
+      openPr: process.env.OPEN_PR === 'true',
+      deployAws: process.env.DEPLOY_AWS === 'true',
+    },
+  })
 
   if (result.status === 'suspended') {
     console.log('\nApproval required:', result.suspendPayload)

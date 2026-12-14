@@ -4,6 +4,7 @@ import { searchRunbooks } from '../src/mastra/knowledge/runbooks.ts'
 import { detectStack } from '../src/mastra/tools/production-tools.ts'
 import { secretScan } from '../src/mastra/tools/hardening-tools.ts'
 import { generateArgoCd, generateCi, parseGithubSource } from '../src/mastra/tools/delivery-tools.ts'
+import { deployBundleAws } from '../src/mastra/tools/aws-tools.ts'
 import { readFile } from 'node:fs/promises'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -85,5 +86,14 @@ assert.ok(ciYaml.includes('ghcr.io/octocat/hello-world'), 'CI workflow targets G
 assert.ok(appYaml.includes('kind: Application'), 'ArgoCD application generated')
 passed += 1
 console.log('PASS delivery generation (CI + ArgoCD)')
+
+const savedHost = process.env.AWS_DEPLOY_HOST
+delete process.env.AWS_DEPLOY_HOST
+const deployAttempt = await deployBundleAws('does-not-exist.tar.gz', 'demo-app', 3000, 'test-session')
+assert.equal(deployAttempt.deployed, false, 'deploy without target config does not deploy')
+assert.match(deployAttempt.reason, /AWS_DEPLOY_HOST/, 'deploy reason names missing config')
+if (savedHost !== undefined) process.env.AWS_DEPLOY_HOST = savedHost
+passed += 1
+console.log('PASS deploy-aws graceful degradation without config')
 
 console.log(`\n${passed} scenarios passed`)

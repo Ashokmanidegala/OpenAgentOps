@@ -136,6 +136,7 @@ resource "aws_instance" "worker" {
   subnet_id              = aws_subnet.worker[count.index].id
   vpc_security_group_ids = [aws_security_group.worker.id]
   iam_instance_profile   = aws_iam_instance_profile.worker.name
+  key_name               = var.key_name != "" ? var.key_name : null
 
   root_block_device {
     volume_size = 40
@@ -146,6 +147,10 @@ resource "aws_instance" "worker" {
     #!/bin/bash
     dnf install -y docker git
     systemctl enable --now docker
+    usermod -aG docker ec2-user || true
+    mkdir -p /usr/libexec/docker/cli-plugins
+    curl -SL https://github.com/docker/compose/releases/download/v2.29.7/docker-compose-linux-x86_64 -o /usr/libexec/docker/cli-plugins/docker-compose
+    chmod +x /usr/libexec/docker/cli-plugins/docker-compose
     curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
     install -m 0755 kubectl /usr/local/bin/kubectl
   EOF

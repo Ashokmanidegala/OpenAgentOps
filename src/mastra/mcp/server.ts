@@ -27,6 +27,7 @@ import {
   generateCiTool,
   pushPrTool,
 } from '../tools/delivery-tools.ts'
+import { awsStatusTool, deployAwsTool } from '../tools/aws-tools.ts'
 
 /**
  * The OpenAgentOps DevOps toolbox, exposed over MCP.
@@ -60,5 +61,7 @@ export const devopsMcpServer = new MCPServer({
     'generate-ci': generateCiTool,
     'generate-argocd': generateArgoCdTool,
     'push-pr': pushPrTool,
+    'deploy-aws': deployAwsTool,
+    'aws-status': awsStatusTool,
   },
 })

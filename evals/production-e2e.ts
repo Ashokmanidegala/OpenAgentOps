@@ -16,7 +16,7 @@ try {
 
   const workflow = mastra.getWorkflow('repoToProductionWorkflow')
   const run = await workflow.createRun()
-  const result = await run.start({ inputData: { source: sourceCopy, openPr: true } })
+  const result = await run.start({ inputData: { source: sourceCopy, openPr: true, deployAws: true } })
 
   let final = result
   if (result.status === 'suspended') {
@@ -56,6 +56,10 @@ try {
   assert.equal(out.prUrl, '', 'local source cannot open a PR (bundle fallback)')
   assert.match(String(out.prReason), /GitHub/, 'PR skip reason is explained')
   console.log(`PASS delivery tokens (prReason: ${out.prReason})`)
+
+  assert.equal(out.deployed, false, 'deploy-aws reports not deployed without SSH target config')
+  assert.match(String(out.deployReason), /AWS_DEPLOY_HOST|AWS_SSH_KEY/, 'deploy skip reason names missing config')
+  console.log(`PASS deploy-aws fallback (deployReason: ${out.deployReason})`)
 
   console.log(`\nPASS production e2e (status=${out.status}, built=${out.built}, smoke=${out.smokePassed}, cve=${out.cveTotal}, secrets=${out.secretsFound})`)
 } finally {
