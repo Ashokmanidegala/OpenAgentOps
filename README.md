@@ -183,12 +183,24 @@ delivered with `buildSkipped: true`. Run the bundle with
   and `OBSERVABILITY.md` (per-framework metrics guidance for target apps)
 - **Reports** — `SECURITY-FIXES.md` and `PRODUCTION-READINESS.md`, included in the bundle
 
-**Delivery** — the transform step generates `.github/workflows/ci.yml`
-(test → build → Trivy scan → GHCR push on main) for target repos. A final
-`deliver-pr` step honors the optional `openPr` input: with a GitHub source and
-`GITHUB_TOKEN` in `.env`, it commits the generated files to
-`openagentops/production-<session>` and opens a PR (never the default branch).
-Without those, it degrades to bundle-only with an explicit `prReason`.
+**Delivery** — the transform step generates a declarative **`Jenkinsfile`**
+for target repos (Checkout → stack-aware unit tests → quality checks →
+Docker build → push to Docker Hub with `dockerhub-creds` → deploy via
+`DEPLOY_TARGET` = `ec2` / `local-cloudflare` / `both` / `none`, triggered by
+GitHub `pollSCM`). A final `deliver-pr` step honors the optional `openPr`
+input: with a GitHub source and `GITHUB_TOKEN` in `.env`, it commits the
+generated files to `openagentops/production-<session>` and opens a PR (never
+the default branch). Without those, it degrades to bundle-only with an
+explicit `prReason`.
+
+**Agents in the pipeline** — `repo-to-production-workflow.ts` invokes all 8
+registered agents via `agentSummary()` / `withTimeout()` in
+`src/mastra/workflows/agent-runner.ts` (30s bound, deterministic fallback so
+offline runs still complete). Tool results stay authoritative; agent summaries
+are advisory and recorded in the audit log. Mapping: `repository-analysis`
+→ `analyze`, `supervisor` → `plan`, `code-review` + `build-package` →
+`transform`, `testing-quality` + `build-package` → `verify`, `security` →
+`harden`, `registry-publisher` → `deliver-pr`, `deploy` → `deploy-aws`.
 
 **AWS EC2 substrate** — `infra/aws` (OpenTofu) creates VPC, EC2 worker(s) with
 Docker + Compose preinstalled, IAM role, and private S3 bucket. Plan/apply with

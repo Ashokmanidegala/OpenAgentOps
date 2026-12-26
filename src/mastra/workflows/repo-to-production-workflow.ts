@@ -22,19 +22,9 @@ import {
 } from '../tools/hardening-tools.ts'
 import { generateCi, pushPr } from '../tools/delivery-tools.ts'
 import { deployBundleAws } from '../tools/aws-tools.ts'
-
-/** Bound LLM calls so a hung provider falls back instead of stalling the run. */
-async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`LLM call timed out after ${ms}ms`)), ms)
-  })
-  try {
-    return await Promise.race([promise, timeout])
-  } finally {
-    clearTimeout(timer)
-  }
-}
+import { reviewDiff } from '../tools/code-review.ts'
+import { runQualityChecks } from '../tools/quality-tools.ts'
+import { agentSummary, truncate, withTimeout } from './agent-runner.ts'
 
 const planSchema = z.object({
   summary: z.string(),
@@ -145,13 +135,26 @@ const analyze = createStep({
   description: 'Detect runtime, framework, entrypoint, port and env vars.',
   inputSchema: intakeOut,
   outputSchema: analyzeOut,
-  execute: async ({ inputData }) => {
+  execute: async ({ inputData, mastra }) => {
+    // detectStack stays authoritative for the structured analysis; the
+    // repository-analysis agent only adds an advisory stack summary.
     const analysis: StackAnalysis = await detectStack(inputData.workspace)
     await appendAudit({
       sessionId: inputData.sessionId,
       stage: 'analyze',
       status: analysis.runtime,
       detail: `${analysis.framework} entry=${analysis.entry} port=${analysis.port} env=${analysis.envVars.length}`,
+    })
+    const repoSummary = await agentSummary(
+      mastra?.getAgentById('repository-analysis'),
+      `Analyse the repository at workspace "${inputData.workspace}" for ${inputData.repoName}. Workflow stack detection already found: runtime=${analysis.runtime}, framework=${analysis.framework}, entry=${analysis.entry}, port=${analysis.port}, env vars=${analysis.envVars.join(', ') || 'none'}, signals=${analysis.signals.join(', ') || 'none'}, start command=${analysis.startCommand}. You may call your detect-stack tool once with this workspace and your repository inspection tool at most once. Reply with a concise 2-3 sentence stack summary (runtime/framework, entry point, port, env vars, start command). Read-only: do not modify files, install dependencies, or build.`,
+      `Repository Analysis: ${analysis.runtime}/${analysis.framework} entry=${analysis.entry} port=${analysis.port} env=${analysis.envVars.join(', ') || 'none'} start=${analysis.startCommand}`,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'repository-analysis',
+      status: repoSummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(repoSummary.summary),
     })
     return { ...inputData, analysis }
   },
@@ -260,7 +263,7 @@ const transform = createStep({
   description: 'Generate Dockerfile, compose, .dockerignore and env example into the workspace.',
   inputSchema: approveOut,
   outputSchema: transformOut,
-  execute: async ({ inputData }) => {
+  execute: async ({ inputData, mastra }) => {
     if (!inputData.approved) return { ...inputData, ...emptyTransform }
     const result = await generateProductionFiles(inputData.workspace, inputData.analysis)
     const ci = await generateCi(inputData.workspace, inputData.analysis, inputData.source)
@@ -271,6 +274,42 @@ const transform = createStep({
       status: 'generated',
       detail: files.map((f) => f.path).join(', '),
     })
+
+    // Code review (advisory, non-blocking): the code-review agent reviews the
+    // working-tree diff via its review-diff tool. The deterministic fallback
+    // calls that same tool directly; an empty diff is reported, never fatal.
+    const diff = await reviewDiff('working-tree')
+    const reviewFallback = !diff.ok
+      ? `code-review fallback: review-diff unavailable (${diff.error ?? 'unknown error'})`
+      : diff.stat
+        ? `code-review fallback (working-tree): ${diff.stat.split('\n').slice(0, 3).join('; ')}`
+        : 'code-review fallback: no working-tree diff to review'
+    const review = await agentSummary(
+      mastra?.getAgentById('code-review'),
+      `Review the working-tree changes for the productionized workspace of ${inputData.repoName} at "${inputData.workspace}" (runtime ${inputData.analysis.runtime}/${inputData.analysis.framework}; production files were just generated there: ${files.map((f) => f.path).join(', ')}). Call your diff review tool once with scope "working-tree". Reply in three short sections: Summary, Risks, Suggested checks. If the diff is empty, say there is nothing to review. Read-only: never edit files, commit, or claim tests pass.`,
+      reviewFallback,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'code-review',
+      status: review.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(review.summary),
+    })
+
+    // Build & Package (advisory summary alongside the generation tools above;
+    // the agent must not regenerate or build anything itself).
+    const buildSummary = await agentSummary(
+      mastra?.getAgentById('build-package'),
+      `Production files were generated by workflow tools for ${inputData.repoName} (${inputData.analysis.runtime}/${inputData.analysis.framework}, service ${inputData.analysis.serviceName}, port ${inputData.analysis.port}): ${files.map((f) => f.path).join(', ')}. Dockerfile: ${result.dockerfileName}. Do not call any tools and do not generate, build, or push anything. Reply with a concise 1-2 sentence build & package summary of what will be built and how the service will run.`,
+      `Build & Package: generated ${files.length} file(s) (${files.map((f) => f.path).join(', ')}) with ${result.dockerfileName}; Docker build follows in the build step.`,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'build-package',
+      status: buildSummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(buildSummary.summary),
+    })
+
     return { ...inputData, files, dockerfileName: result.dockerfileName }
   },
 })
@@ -301,18 +340,62 @@ const verify = createStep({
   description: 'Smoke-test the built image over HTTP.',
   inputSchema: buildOut,
   outputSchema: verifyOut,
-  execute: async ({ inputData }) => {
-    if (!inputData.approved || !inputData.built) {
+  execute: async ({ inputData, mastra }) => {
+    if (!inputData.approved) {
       return { ...inputData, smokePassed: false, smokeRan: false, httpStatus: 0 }
     }
-    const result = await smokeTest(inputData.image, inputData.analysis.port, inputData.sessionId)
+
+    // Testing & Quality (advisory, non-blocking): the workflow runs the
+    // allowlisted quality checks once on the generated workspace; the
+    // testing-quality agent only summarises those results. No scripts found
+    // is reported as a note, never a pipeline failure.
+    const quality = await runQualityChecks(inputData.workspace)
+    const qualityFallback = quality.results.length > 0
+      ? `Testing & Quality: ${quality.results.map((r) => `${r.check}=${r.passed ? 'pass' : 'fail'} (exit ${r.exitCode ?? '?'})`).join(', ')}`
+      : `Testing & Quality: no checks ran — ${quality.note ?? 'no allowlisted scripts found'}`
+    const qualitySummary = await agentSummary(
+      mastra?.getAgentById('testing-quality'),
+      `Quality checks were run by the workflow on the generated workspace "${inputData.workspace}" (${inputData.analysis.runtime}/${inputData.analysis.framework}). Results: ${qualityFallback}. Do not call any tools, run no commands, and edit nothing. Reply with a concise Testing & Quality summary: what ran and the pass/fail per check, or explicitly that no allowlisted scripts were found. Never claim quality is verified without a passing result above.`,
+      qualityFallback,
+    )
     await appendAudit({
       sessionId: inputData.sessionId,
-      stage: 'verify',
-      status: result.passed ? 'success' : 'failed',
-      detail: `http=${result.httpStatus}`,
+      stage: 'testing-quality',
+      status: qualitySummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(qualitySummary.summary),
     })
-    return { ...inputData, smokePassed: result.passed, smokeRan: result.ran, httpStatus: result.httpStatus }
+
+    let smokePassed = false
+    let smokeRan = false
+    let httpStatus = 0
+    if (inputData.built) {
+      const result = await smokeTest(inputData.image, inputData.analysis.port, inputData.sessionId)
+      smokePassed = result.passed
+      smokeRan = result.ran
+      httpStatus = result.httpStatus
+      await appendAudit({
+        sessionId: inputData.sessionId,
+        stage: 'verify',
+        status: result.passed ? 'success' : 'failed',
+        detail: `http=${result.httpStatus}`,
+      })
+    }
+
+    // Build & Package (advisory summary alongside dockerBuild/smokeTest,
+    // whose deterministic results above stay authoritative).
+    const buildSummary = await agentSummary(
+      mastra?.getAgentById('build-package'),
+      `Build and smoke-test outcome for ${inputData.repoName}: image=${inputData.image}, built=${inputData.built}, buildSkipped=${inputData.buildSkipped}, smokeRan=${smokeRan}, smokePassed=${smokePassed}, httpStatus=${httpStatus}. Do not call any tools and do not build, smoke-test, push, or deploy anything. Reply with a concise 1-2 sentence build & package summary of the image and verification outcome.`,
+      `Build & Package: image=${inputData.image} built=${inputData.built} buildSkipped=${inputData.buildSkipped} smoke=${smokeRan ? (smokePassed ? 'passed' : 'failed') : 'not run'} http=${httpStatus}`,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'build-package',
+      status: buildSummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(buildSummary.summary),
+    })
+
+    return { ...inputData, smokePassed, smokeRan, httpStatus }
   },
 })
 
@@ -325,7 +408,7 @@ const harden = createStep({
   description: 'CVE scan (Trivy), secrets scan, hardening override + observability guidance, security fix proposals.',
   inputSchema: verifyOut,
   outputSchema: hardenOut,
-  execute: async ({ inputData }) => {
+  execute: async ({ inputData, mastra }) => {
     if (!inputData.approved) {
       return { ...inputData, scan: { ...emptyScan, image: inputData.image }, secrets: [] as SecretFinding[], hardeningFiles: [] }
     }
@@ -343,6 +426,22 @@ const harden = createStep({
       stage: 'harden',
       status: findings ? 'findings' : 'clean',
       detail: `cve=${scan.total} (crit=${scan.critical}) secrets=${secrets.length} scan=${scan.source}`,
+    })
+
+    // Security (advisory summary alongside the live Trivy + secrets scans
+    // above, which stay authoritative; secret previews are never passed on).
+    const secretKinds = [...new Set(secrets.map((s) => s.kind))].join(', ') || 'none'
+    const secretLocations = secrets.slice(0, 10).map((s) => `${s.file}:${s.line} (${s.kind})`).join(', ') || 'none'
+    const securitySummary = await agentSummary(
+      mastra?.getAgentById('security'),
+      `Security scan facts for ${inputData.repoName}: image=${scan.image} scanSource=${scan.source} CVE total=${scan.total} critical=${scan.critical} high=${scan.high}; secrets found=${secrets.length} (kinds: ${secretKinds}; locations: ${secretLocations}); hardening files generated: ${generated.map((f) => f.path).join(', ')}, SECURITY-FIXES.md. Do not call any tools and never repeat a secret value (none are provided). Reply with a concise 2-3 sentence security summary and the recommended fixes.`,
+      `Security: CVE total=${scan.total} critical=${scan.critical} high=${scan.high} (source=${scan.source}); secrets=${secrets.length} (${secretKinds}); see SECURITY-FIXES.md`,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'security',
+      status: securitySummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(securitySummary.summary),
     })
 
     return {
@@ -520,7 +619,7 @@ const deliverPr = createStep({
   description: 'Optionally commit generated files to a feature branch and open a GitHub PR. Bundle delivery remains the fallback.',
   inputSchema: deliverOutSchema,
   outputSchema: finalOutSchema,
-  execute: async ({ inputData }) => {
+  execute: async ({ inputData, mastra }) => {
     const skip = (prReason: string) => ({ ...inputData, prUrl: '', prReason })
     if (inputData.status === 'blocked' || inputData.status === 'rejected') return skip('not-approved')
     if (!inputData.openPr) return skip('not-requested')
@@ -553,6 +652,21 @@ const deliverPr = createStep({
       detail: result.reason,
     })
 
+    // Registry Publisher (advisory only, reached only when openPr was
+    // requested and the run was approved): summarises the publication; the
+    // agent must not push any image or commit anything itself.
+    const publisherSummary = await agentSummary(
+      mastra?.getAgentById('registry-publisher'),
+      `Delivery for ${inputData.serviceName} (${inputData.runtime}): Docker image ${inputData.image} (built=${inputData.built}, buildSkipped=${inputData.buildSkipped}); files delivered via PR: ${inputData.files.join(', ') || 'none'}; PR result: ${result.prUrl ? `opened at ${result.prUrl}` : `not opened (${result.reason})`}; tar.gz bundle at ${inputData.bundle}. Do not call any tools, push no image, and commit nothing. Reply with a concise publishing summary of what was delivered and where.`,
+      `Registry Publisher: PR result=${result.reason} url=${result.prUrl || '(none)'} image=${inputData.image} bundle=${inputData.bundle}`,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'registry-publisher',
+      status: publisherSummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(publisherSummary.summary),
+    })
+
     return { ...inputData, prUrl: result.prUrl, prReason: result.reason }
   },
 })
@@ -566,7 +680,7 @@ const deployAwsStep = createStep({
     deployHost: z.string(),
     deployReason: z.string(),
   }),
-  execute: async ({ inputData }) => {
+  execute: async ({ inputData, mastra }) => {
     const skip = (deployReason: string, deployHost = '') => ({
       ...inputData,
       deployed: false,
@@ -589,6 +703,21 @@ const deployAwsStep = createStep({
       stage: 'deploy-aws',
       status: result.deployed ? 'deployed' : 'skipped-or-failed',
       detail: result.reason,
+    })
+
+    // Deploy (advisory only, reached only when deployAws was requested, the
+    // run was approved, and a bundle exists): summarises the outcome; the
+    // agent must not deploy anything itself.
+    const deploySummary = await agentSummary(
+      mastra?.getAgentById('deploy'),
+      `AWS deploy outcome for ${inputData.serviceName} on port ${inputData.port}: bundle=${inputData.bundle}, deployed=${result.deployed}, host=${result.host || '(none)'}, reason=${result.reason}. Do not call any tools and deploy nothing yourself. Reply with a concise deployment summary of the outcome and next step if it did not deploy.`,
+      `Deploy: deployed=${result.deployed} host=${result.host || '(none)'} reason=${result.reason}`,
+    )
+    await appendAudit({
+      sessionId: inputData.sessionId,
+      stage: 'deploy',
+      status: deploySummary.source === 'agent' ? 'summarised' : 'fallback',
+      detail: truncate(deploySummary.summary),
     })
 
     return { ...inputData, deployed: result.deployed, deployHost: result.host, deployReason: result.reason }

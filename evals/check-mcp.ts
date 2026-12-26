@@ -7,6 +7,8 @@
  * Run: npm run check:mcp
  */
 import assert from 'node:assert/strict'
+import { mkdir, readFile } from 'node:fs/promises'
+import path from 'node:path'
 import { disconnectMcp, listDevopsMcpTools, mastra } from '../src/mastra/index.ts'
 
 try {
@@ -59,6 +61,23 @@ try {
   }
   assert.ok(found.results.length > 0, 'search-runbooks returns results over MCP')
   console.log(`PASS mcp tool executed: search-runbooks -> ${found.results[0].id}`)
+
+  const generateCi = tools['devops_generate-ci'] as Executable
+  const ciWorkspace = path.resolve('.data/mcp-generate-ci-fixture')
+  await mkdir(ciWorkspace, { recursive: true })
+  const generated = (await generateCi.execute({
+    workspace: ciWorkspace,
+    analysis: {
+      runtime: 'node', framework: 'express', entry: 'server.js', port: 3000,
+      serviceName: 'mcp-demo', envVars: ['PORT'], signals: ['package.json'],
+      hasDockerfile: false, startCommand: 'node server.js',
+    },
+    source: 'https://github.com/octocat/hello-world',
+  })) as { files: Array<{ path: string; description: string }> }
+  assert.equal(generated.files[0]?.path, 'Jenkinsfile', 'generate-ci over MCP produces a Jenkinsfile')
+  const jenkinsfile = await readFile(path.join(ciWorkspace, 'Jenkinsfile'), 'utf8')
+  assert.ok(jenkinsfile.includes('pipeline {'), 'generated Jenkins pipeline is declarative')
+  console.log('PASS mcp tool executed: generate-ci -> Jenkinsfile (Jenkins pipeline)')
 
   for (const id of [
     'supervisor',

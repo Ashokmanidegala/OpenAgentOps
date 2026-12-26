@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { createTool } from '@mastra/core/tools'
@@ -18,7 +18,7 @@ export const GENERATED_PATHS = [
   'OBSERVABILITY.md',
   'SECURITY-FIXES.md',
   'PRODUCTION-READINESS.md',
-  '.github/workflows/ci.yml',
+  'Jenkinsfile',
 ]
 
 export function parseGithubSource(source: string): { owner: string; repo: string } | null {
@@ -29,74 +29,168 @@ export function parseGithubSource(source: string): { owner: string; repo: string
   return { owner: match[1], repo: match[2] }
 }
 
-function imageRefFor(a: StackAnalysis, source: string): string {
+function repoNameFor(a: StackAnalysis, source: string): string {
   const gh = parseGithubSource(source)
-  return gh ? `ghcr.io/${gh.owner}/${gh.repo}` : a.serviceName
+  const raw = gh?.repo ?? a.serviceName ?? 'app'
+  return raw.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^[-._]+|[-._]+$/g, '') || 'app'
 }
 
-async function pathExists(p: string): Promise<boolean> {
-  return stat(p).then(() => true).catch(() => false)
-}
-
-/** Generate a GitHub Actions CI workflow (test → build → Trivy scan → GHCR push on main). */
+/** Generate a declarative Jenkinsfile (test → quality → package → Docker Hub push → deploy). */
 export async function generateCi(workspace: string, a: StackAnalysis, source: string) {
-  const imageRef = imageRefFor(a, source)
-  const steps: string[] = [
-    '      - uses: actions/checkout@v4',
-  ]
+  const repoName = repoNameFor(a, source)
 
-  if (a.runtime === 'node') {
-    steps.push('      - uses: actions/setup-node@v4\n        with:\n          node-version: 22\n          cache: npm')
-    let testCmd = ''
-    try {
-      const pkg = JSON.parse(await readFile(path.join(workspace, 'package.json'), 'utf8')) as {
-        scripts?: Record<string, string>
-      }
-      if (pkg.scripts?.test) testCmd = 'npm test'
-    } catch {
-      // no package.json — build-only pipeline
+  const testSteps = (() => {
+    switch (a.runtime) {
+      case 'node':
+        return `                sh '''
+                    if [ -f package-lock.json ]; then npm ci; else npm install; fi
+                    if node -e "process.exit(require('./package.json').scripts?.evals ? 0 : 1)" 2>/dev/null; then
+                        npm run evals
+                    elif node -e "process.exit(require('./package.json').scripts?.test ? 0 : 1)" 2>/dev/null; then
+                        npm test
+                    else
+                        echo 'No evals/test script detected; skipping unit tests'
+                    fi
+                '''`
+      case 'python':
+        return `                sh '''
+                    if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+                    if [ -d tests ] || [ -f pyproject.toml ]; then pytest; else echo 'No Python tests detected; skipping unit tests'; fi
+                '''`
+      case 'go':
+        return `                sh 'go test ./...'`
+      case 'java':
+        return `                sh 'mvn -B test'`
+      default:
+        return `                sh 'echo "No unit test runner detected for this stack; skipping"'`
     }
-    steps.push(`      - run: |\n          if [ -f package-lock.json ]; then npm ci; else npm install; fi`)
-    if (testCmd) steps.push(`      - run: ${testCmd}`)
-  } else if (a.runtime === 'python') {
-    steps.push('      - uses: actions/setup-python@v5\n        with:\n          python-version: "3.12"')
-    steps.push('      - run: pip install -r requirements.txt')
-    if ((await pathExists(path.join(workspace, 'tests'))) || (await pathExists(path.join(workspace, 'pyproject.toml')))) {
-      steps.push('      - run: pytest')
+  })()
+
+  const qualitySteps = a.runtime === 'node'
+    ? `                sh '''
+                    if node -e "process.exit(require('./package.json').scripts?.check ? 0 : 1)" 2>/dev/null; then
+                        npm run check
+                    elif node -e "process.exit(require('./package.json').scripts?.lint ? 0 : 1)" 2>/dev/null; then
+                        npm run lint
+                    else
+                        echo 'No check/lint script detected; skipping quality checks'
+                    fi
+                '''`
+    : `                sh 'echo "No npm check/lint script for the ${a.runtime} stack; skipping quality checks"'`
+
+  const jenkinsfile = `/*
+ * Jenkins CI/CD for ${repoName}: test -> quality -> package -> Docker Hub -> deploy.
+ * Credentials: dockerhub-creds (username + token), ec2-ssh-key (EC2 SSH private key).
+ * Parameters: DOCKERHUB_USER, DEPLOY_TARGET (ec2|local-cloudflare|both|none), EC2_HOST, EC2_USER.
+ */
+pipeline {
+    agent any
+
+    parameters {
+        choice(
+            name: 'DEPLOY_TARGET',
+            choices: ['ec2', 'local-cloudflare', 'both', 'none'],
+            description: 'Where to deploy after the image is pushed to Docker Hub'
+        )
+        string(name: 'DOCKERHUB_USER', defaultValue: '', description: 'Docker Hub username / namespace')
+        string(name: 'EC2_HOST', defaultValue: '', description: 'EC2 public IP or DNS (ec2 deploy only)')
+        string(name: 'EC2_USER', defaultValue: 'ec2-user', description: 'EC2 SSH user')
     }
-  } else if (a.runtime === 'go') {
-    steps.push('      - uses: actions/setup-go@v5\n        with:\n          go-version: "1.22"')
-    steps.push('      - run: go test ./...')
-  } else if (a.runtime === 'java') {
-    steps.push('      - uses: actions/setup-java@v4\n        with:\n          distribution: temurin\n          java-version: "21"\n          cache: maven')
-    steps.push('      - run: mvn -B test')
-  }
 
-  steps.push(
-    `      - name: Build image\n        run: docker build --pull -t ${imageRef}:\${{ github.sha }} .`,
-    `      - name: Scan image (fail on critical/high)\n        run: docker run --rm aquasec/trivy:latest image --exit-code 1 --severity CRITICAL,HIGH ${imageRef}:\${{ github.sha }}`,
-    `      - name: Push to GHCR (main only)\n        if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n        run: |\n          echo "\${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u \${{ github.actor }} --password-stdin\n          docker push ${imageRef}:\${{ github.sha }}`,
-  )
+    triggers {
+        pollSCM('H/5 * * * *')
+    }
 
-  const yaml = `name: CI
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+    }
 
-on:
-  push:
-  pull_request:
+    environment {
+        IMAGE_NAME = "\${params.DOCKERHUB_USER ?: env.DOCKERHUB_USER ?: '${repoName}'}/${repoName}"
+    }
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-${steps.join('\n')}
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Unit tests') {
+            steps {
+${testSteps}
+            }
+        }
+
+        stage('Quality checks') {
+            steps {
+${qualitySteps}
+            }
+        }
+
+        stage('Package') {
+            steps {
+                sh "docker build -t \${IMAGE_NAME}:\${BUILD_NUMBER} ."
+            }
+        }
+
+        stage('Push to Docker Hub') {
+            steps {
+                withCredentials([usernamePassword(
+                    credentialsId: 'dockerhub-creds',
+                    usernameVariable: 'DOCKERHUB_LOGIN',
+                    passwordVariable: 'DOCKERHUB_TOKEN'
+                )]) {
+                    sh 'echo "$DOCKERHUB_TOKEN" | docker login -u $DOCKERHUB_LOGIN --password-stdin'
+                    sh "docker push \${IMAGE_NAME}:\${BUILD_NUMBER}"
+                    sh "docker push \${IMAGE_NAME}:latest"
+                }
+            }
+        }
+
+        stage('Deploy') {
+            when {
+                expression { params.DEPLOY_TARGET != 'none' }
+            }
+            steps {
+                script {
+                    if (params.DEPLOY_TARGET in ['ec2', 'both']) {
+                        sshagent(['ec2-ssh-key']) {
+                            sh """
+                                if [ -f scripts/deploy-ec2.sh ]; then
+                                    EC2_HOST='\${params.EC2_HOST ?: env.EC2_HOST}' EC2_USER='\${params.EC2_USER ?: env.EC2_USER ?: 'ec2-user'}' IMAGE_NAME='\${IMAGE_NAME}' IMAGE_TAG='\${BUILD_NUMBER}' bash scripts/deploy-ec2.sh
+                                else
+                                    echo 'scripts/deploy-ec2.sh not found; skipping EC2 deploy'
+                                fi
+                            """
+                        }
+                    }
+                    if (params.DEPLOY_TARGET in ['local-cloudflare', 'both']) {
+                        sh """
+                            if [ -f scripts/deploy-local-cloudflare.sh ]; then
+                                IMAGE_NAME='\${IMAGE_NAME}' IMAGE_TAG='\${BUILD_NUMBER}' bash scripts/deploy-local-cloudflare.sh
+                            else
+                                echo 'scripts/deploy-local-cloudflare.sh not found; skipping local deploy'
+                            fi
+                        """
+                    }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'docker logout || true'
+        }
+    }
+}
 `
-  const target = path.join(workspace, '.github', 'workflows', 'ci.yml')
-  await mkdir(path.dirname(target), { recursive: true })
-  await writeFile(target, yaml, 'utf8')
-  return { files: [{ path: '.github/workflows/ci.yml', description: 'GitHub Actions CI: test → build → Trivy scan → GHCR push' }] }
+  const target = path.join(workspace, 'Jenkinsfile')
+  await mkdir(workspace, { recursive: true })
+  await writeFile(target, jenkinsfile, 'utf8')
+  return { files: [{ path: 'Jenkinsfile', description: 'Jenkins pipeline: test → quality → package → Docker Hub push → deploy' }] }
 }
 
 export type PushPrResult = { pushed: boolean; prUrl: string; reason: string }
@@ -183,7 +277,7 @@ const filesOutput = z.object({
 
 export const generateCiTool = createTool({
   id: 'generate-ci',
-  description: 'Generate a GitHub Actions CI workflow (test, build, Trivy scan, GHCR push) into a workspace.',
+  description: 'Generate a declarative Jenkins pipeline (test, quality, package, Docker Hub push, deploy) into a workspace.',
   inputSchema: z.object({ workspace: z.string(), analysis: analysisInput, source: z.string() }),
   outputSchema: filesOutput,
   execute: async ({ workspace, analysis, source }) => generateCi(workspace, analysis, source),

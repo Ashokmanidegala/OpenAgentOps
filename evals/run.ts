@@ -89,12 +89,17 @@ const demoAnalysis = {
   hasDockerfile: false, startCommand: 'node server.js',
 }
 const demoSource = 'https://github.com/octocat/hello-world'
-await generateCi(deliveryFixture, demoAnalysis, demoSource)
-const ciYaml = await readFile(path.join(deliveryFixture, '.github/workflows/ci.yml'), 'utf8')
-assert.ok(ciYaml.includes('trivy'), 'CI workflow includes Trivy scan')
-assert.ok(ciYaml.includes('ghcr.io/octocat/hello-world'), 'CI workflow targets GHCR repo image')
+const ciResult = await generateCi(deliveryFixture, demoAnalysis, demoSource)
+assert.equal(ciResult.files.length, 1, 'delivery returns one CI file')
+assert.equal(ciResult.files[0]?.path, 'Jenkinsfile', 'delivery returns Jenkinsfile')
+const jenkinsfile = await readFile(path.join(deliveryFixture, 'Jenkinsfile'), 'utf8')
+assert.ok(jenkinsfile.includes('pipeline {'), 'CI is a declarative Jenkinsfile')
+assert.ok(jenkinsfile.includes('checkout scm'), 'Jenkins pipeline checks out scm')
+assert.ok(jenkinsfile.includes("pollSCM('H/5 * * * *')"), 'Jenkins pipeline polls SCM')
+assert.ok(jenkinsfile.includes('dockerhub-creds'), 'Jenkins pipeline uses Docker Hub credentials')
+assert.ok(jenkinsfile.includes('/hello-world'), 'Jenkins image name is built from DOCKERHUB_USER and repo name')
 passed += 1
-console.log('PASS delivery generation (CI workflow)')
+console.log('PASS delivery generation (Jenkins pipeline)')
 
 const savedHost = process.env.AWS_DEPLOY_HOST
 delete process.env.AWS_DEPLOY_HOST

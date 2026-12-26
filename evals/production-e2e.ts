@@ -51,7 +51,7 @@ try {
     assert.match(report, /via trivy-(docker|binary)/, 'live Trivy scan ran (not silently unavailable)')
   }
 
-  assert.ok(outFiles.includes('.github/workflows/ci.yml'), 'CI workflow generated')
+  assert.ok(outFiles.includes('Jenkinsfile'), 'Jenkins pipeline generated')
   assert.ok(!outFiles.some((f) => f.startsWith('argocd/') || f.startsWith('k8s/')), 'no Kubernetes/ArgoCD manifests generated')
   assert.equal(out.prUrl, '', 'local source cannot open a PR (bundle fallback)')
   assert.match(String(out.prReason), /GitHub/, 'PR skip reason is explained')
