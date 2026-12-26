@@ -48,6 +48,27 @@ docker exec jenkins sh -c 'node --version; npm --version; docker info --format {
 5. GitHub webhook: `http://<host>:8081/github-webhook/` (push events), or rely
    on the `pollSCM('H/5 * * * *')` fallback every 5 minutes.
 
+### Local + Cloudflare Tunnel (no EC2 key needed)
+
+Only `dockerhub-creds` is required. `scripts/setup-jenkins-cloudflare.sh`
+creates it in Jenkins and optionally creates/triggers the `openagentops`
+Pipeline job from your GitHub repo:
+
+```bash
+export JENKINS_URL=http://127.0.0.1:8081
+export JENKINS_USER=ashokmanidegala
+export JENKINS_PASSWORD='<your-jenkins-password>'
+export DOCKERHUB_USER='<your-dockerhub-user>'
+export DOCKERHUB_TOKEN='<your-dockerhub-access-token>'
+export GITHUB_REPO='https://github.com/<you>/openAgentOps.git'
+bash scripts/setup-jenkins-cloudflare.sh
+```
+
+`scripts/deploy-local-cloudflare.sh` runs the pushed image locally on `:4111`
+and starts `cloudflare/cloudflared` as a Docker container (no local binary
+needed). With no `CLOUDFLARE_TUNNEL_TOKEN` it prints a temporary public
+`https://<name>.trycloudflare.com/ui` URL; with a token it runs a named tunnel.
+
 Stop / remove:
 ```bash
 docker rm -f jenkins

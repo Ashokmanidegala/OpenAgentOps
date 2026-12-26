@@ -1,37 +1,58 @@
 #!/usr/bin/env bash
 # Run the pushed OpenAgentOps image locally and expose it through a Cloudflare
 # Tunnel (no EC2 needed). Called by Jenkins with DEPLOY_TARGET=local-cloudflare,
-# or run manually on the Jenkins host / laptop.
-# Required env: IMAGE_NAME, IMAGE_TAG. Optional: CLOUDFLARE_TUNNEL_TOKEN,
-# CF_TUNNEL_NAME (quick tunnel when no token is provided).
+# or run manually on the Docker host.
+# Required env: IMAGE_NAME, IMAGE_TAG. Optional: CLOUDFLARE_TUNNEL_TOKEN
+# (named tunnel when set; otherwise a temporary quick tunnel is started).
+# cloudflared runs as a Docker container, so no local binary installation is
+# needed — this works inside the Jenkins container too.
 set -euo pipefail
 
 : "${IMAGE_NAME:?IMAGE_NAME is required}"
 : "${IMAGE_TAG:=latest}"
 
-docker pull "${IMAGE_NAME}:${IMAGE_TAG}"
+if [ "${SKIP_PULL:-false}" = "true" ]; then
+  echo "SKIP_PULL=true — using local image ${IMAGE_NAME}:${IMAGE_TAG}"
+else
+  docker pull "${IMAGE_NAME}:${IMAGE_TAG}"
+fi
 docker rm -f openagentops || true
+
+# .env is gitignored, so it is absent from a fresh Jenkins checkout. Pass it
+# through only when present; otherwise rely on container/Jenkins env vars.
+ENV_ARGS=()
+if [ -f .env ]; then
+  ENV_ARGS=(--env-file .env)
+fi
 docker run -d --name openagentops --restart unless-stopped \
   -p 4111:4111 \
-  --env-file .env \
+  "${ENV_ARGS[@]}" \
   "${IMAGE_NAME}:${IMAGE_TAG}"
 
-# Ensure cloudflared is available (quick tunnel or named token tunnel).
-if ! command -v cloudflared >/dev/null 2>&1; then
-  echo "cloudflared not found — install it to expose the app via Cloudflare Tunnel." >&2
-  echo "  Windows: winget install Cloudflare.cloudflared" >&2
-  echo "  Linux:   https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/downloads/" >&2
-  echo "Local app is still running at http://localhost:4111/ui" >&2
-  exit 0
-fi
+for i in $(seq 1 20); do
+  if curl -fsS http://127.0.0.1:4111/ui >/dev/null 2>&1; then
+    echo "OpenAgentOps healthy at http://localhost:4111/ui"
+    break
+  fi
+  sleep 2
+done
 
 docker rm -f openagentops-cloudflared || true
 if [ -n "${CLOUDFLARE_TUNNEL_TOKEN:-}" ]; then
   docker run -d --name openagentops-cloudflared --restart unless-stopped \
     cloudflare/cloudflared:latest tunnel --no-autoupdate run --token "${CLOUDFLARE_TUNNEL_TOKEN}"
-  echo "Named Cloudflare Tunnel started; configure its public hostname to http://openagentops:4111"
+  echo "Named Cloudflare Tunnel started; point its public hostname at http://host.docker.internal:4111"
 else
   echo "No CLOUDFLARE_TUNNEL_TOKEN — starting a temporary quick tunnel:"
-  docker run --rm --name openagentops-cloudflared \
+  docker run -d --name openagentops-cloudflared --restart unless-stopped \
     cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:4111
+  for i in $(seq 1 15); do
+    URL="$(docker logs openagentops-cloudflared 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1 || true)"
+    if [ -n "${URL}" ]; then
+      echo "Public URL: ${URL}/ui"
+      exit 0
+    fi
+    sleep 2
+  done
+  echo "Tunnel started; check 'docker logs openagentops-cloudflared' for the public URL." >&2
 fi
