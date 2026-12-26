@@ -8,6 +8,17 @@ import { cp, mkdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { disconnectMcp, mastra } from '../src/mastra/index.ts'
 
+// The deploy-aws assertion checks the "no SSH target configured" fallback.
+// Clear AWS deploy vars so the result does not depend on the developer's .env
+// (an unreachable AWS_DEPLOY_HOST would cause an SSH timeout instead), then
+// restore them afterwards.
+const DEPLOY_ENV_KEYS = ['AWS_DEPLOY_HOST', 'AWS_DEPLOY_USER', 'AWS_SSH_KEY', 'AWS_DEPLOY_DIR'] as const
+const savedDeployEnv = new Map<string, string | undefined>()
+for (const key of DEPLOY_ENV_KEYS) {
+  savedDeployEnv.set(key, process.env[key])
+  delete process.env[key]
+}
+
 try {
   const fixture = path.resolve('evals/fixtures/sample-app')
   const sourceCopy = path.resolve('.data/e2e-src/sample-api')
@@ -63,5 +74,9 @@ try {
 
   console.log(`\nPASS production e2e (status=${out.status}, built=${out.built}, smoke=${out.smokePassed}, cve=${out.cveTotal}, secrets=${out.secretsFound})`)
 } finally {
+  for (const [key, value] of savedDeployEnv) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
   await disconnectMcp()
 }
