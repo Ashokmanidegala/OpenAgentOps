@@ -217,7 +217,7 @@ export const uiJenkinsfileRoute = registerApiRoute('/ui/api/jenkinsfile', {
     try {
       const { stdout } = await execFileAsync(
         'tar',
-        ['-xOzf', path.join(projectRoot, '.data', 'bundles', file), 'Jenkinsfile'],
+        ['-xOzf', path.join(projectRoot, '.data', 'bundles', file), './Jenkinsfile'],
         { timeout: 30_000, maxBuffer: 2_000_000, windowsHide: true },
       )
       return c.json({ file, jenkinsfile: stdout })
