@@ -5,7 +5,6 @@ import { z } from 'zod'
 import { appendAudit } from '../audit.ts'
 import { searchRunbooks } from '../knowledge/runbooks.ts'
 import { checkPolicy } from '../policies/opa.ts'
-import { querySlo } from '../tools/devops-tools.ts'
 
 const alertSchema = z.object({
   alert: z.string(),
@@ -14,8 +13,6 @@ const alertSchema = z.object({
   receivedAt: z.string(),
 })
 const triageSchema = alertSchema.extend({
-  errorRate: z.number(),
-  metricSource: z.string(),
   hypothesis: z.string(),
   runbook: z.string(),
 })
@@ -28,7 +25,7 @@ const remediateSchema = approveSchema.extend({ action: z.string(), ticket: z.str
 
 const alert = createStep({
   id: 'alert',
-  description: 'Open an incident from an Alertmanager webhook.',
+  description: 'Open an incident from an Alertmanager or manual webhook.',
   inputSchema: z.object({
     alert: z.string().min(1),
     severity: z.enum(['low', 'medium', 'high']).default('medium'),
@@ -44,30 +41,25 @@ const alert = createStep({
 
 const triage = createStep({
   id: 'triage',
-  description: 'Correlate SLOs with a runbook to rank a root cause.',
+  description: 'Correlate the alert with a runbook to rank a root cause (runbook-based only).',
   inputSchema: alertSchema,
   outputSchema: triageSchema,
   execute: async ({ inputData }) => {
-    const slo = await querySlo()
     const runbooks = await searchRunbooks(inputData.alert)
-    const hypothesis = slo.errorRate > 0.02
-      ? 'Recent rollout or dependency regression correlates with the SLO breach.'
-      : 'No SLO breach confirmed; investigate dependency health before remediating.'
+    const runbook = runbooks[0]?.title ?? 'no runbook found'
+    const hypothesis =
+      runbooks.length > 0
+        ? `Runbook "${runbook}" is the closest match to "${inputData.alert}". No live metrics source is configured, so this is a runbook-based hypothesis.`
+        : 'No matching runbook found and no live metrics source configured; escalate to a human for diagnosis.'
 
     await appendAudit({
       sessionId: inputData.incidentId,
       stage: 'triage',
-      status: slo.errorRate > 0.02 ? 'breach' : 'no-breach',
-      detail: `${inputData.alert} errorRate=${slo.errorRate}`,
+      status: runbooks.length > 0 ? 'hypothesis' : 'unconfirmed',
+      detail: `${inputData.alert} runbook=${runbook}`,
     })
 
-    return {
-      ...inputData,
-      errorRate: slo.errorRate,
-      metricSource: slo.source,
-      hypothesis,
-      runbook: runbooks[0]?.title ?? 'no runbook found',
-    }
+    return { ...inputData, hypothesis, runbook }
   },
 })
 
@@ -79,7 +71,7 @@ const guard = createStep({
   execute: async ({ inputData }) => {
     const decision = await checkPolicy({
       request: inputData.alert,
-      agent: 'sre',
+      agent: 'incident-response',
       action: 'deploy',
       risk: inputData.severity === 'high' ? 'high' : 'medium',
     })
@@ -114,8 +106,8 @@ const remediate = createStep({
   execute: async ({ inputData }) => {
     const dir = path.resolve('.mastra', 'incidents')
     await mkdir(dir, { recursive: true })
-    const action = inputData.approved && inputData.errorRate > 0.02
-      ? 'Propose rollback of the last deployment via GitOps.'
+    const action = inputData.approved && inputData.runbook !== 'no runbook found'
+      ? 'Propose rollback of the last deployment via CI/CD; a human must approve and execute it.'
       : 'Escalate to a human; no automated action taken.'
     const ticket = path.join(dir, `${inputData.incidentId}.md`)
     await writeFile(
@@ -151,13 +143,13 @@ const deliver = createStep({
     hypothesis: inputData.hypothesis,
     action: inputData.action,
     ticket: inputData.ticket,
-    postmortem: `Draft: at ${inputData.receivedAt}, ${inputData.alert} fired. Error rate ${inputData.errorRate} from ${inputData.metricSource}. Most likely cause: ${inputData.hypothesis}. Runbook used: ${inputData.runbook}.`,
+    postmortem: `Draft: at ${inputData.receivedAt}, ${inputData.alert} fired. Most likely cause: ${inputData.hypothesis}. Runbook used: ${inputData.runbook}.`,
   }),
 })
 
 export const incidentWorkflow = createWorkflow({
   id: 'incident-workflow',
-  description: 'Alert → triage → guard → approve → remediate → postmortem.',
+  description: 'Alert → runbook triage → guard → approve → remediate → postmortem.',
   inputSchema: z.object({
     alert: z.string().min(1),
     severity: z.enum(['low', 'medium', 'high']).default('medium'),

@@ -5,6 +5,10 @@ dist/
 infra/aws/terraform.tfvars.json
 infra/aws/tfplan
 infra/aws/.terraform/
+infra/aws/.mastra/
+frontend/dist/
+src/mastra/public/.data/
+src/mastra/public/.mastra/
 .env
 .env.*
 !.env.example

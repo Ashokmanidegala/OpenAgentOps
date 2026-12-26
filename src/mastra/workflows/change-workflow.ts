@@ -7,7 +7,6 @@ import {
   buildImage,
   costReport,
   gitopsChange,
-  querySlo,
   tofuPlan,
   trivyScan,
 } from '../tools/devops-tools.ts'
@@ -58,7 +57,6 @@ const buildSchema = approveSchema.extend({
   planSummary: z.string(),
 })
 const verifySchema = buildSchema.extend({
-  errorRate: z.number(),
   healthy: z.boolean(),
   cost: z.array(z.string()),
 })
@@ -138,7 +136,8 @@ const plan = createStep({
 
 const guard = createStep({
   id: 'guard',
-  description: 'OPA policy gate with deterministic fallback.',
+  description:
+    'OPA policy gate (authoritative fail-closed when OPA_REQUIRED=true; deterministic TypeScript fallback otherwise).',
   inputSchema: planOutputSchema,
   outputSchema: guardSchema,
   execute: async ({ inputData }) => {
@@ -152,7 +151,7 @@ const guard = createStep({
       sessionId: inputData.sessionId,
       stage: 'guard',
       status: decision.allowed ? 'allowed' : 'blocked',
-      detail: decision.reasons.join(' '),
+      detail: `[${decision.source ?? 'typescript-fallback'}] ${decision.reasons.join(' ')}`,
     })
     return { ...inputData, allowed: decision.allowed, reasons: decision.reasons }
   },
@@ -228,23 +227,22 @@ const build = createStep({
 
 const verify = createStep({
   id: 'verify',
-  description: 'SRE and FinOps verification: SLOs and cost.',
+  description: 'Cost Optimization verification and zero-vulnerability check.',
   inputSchema: buildSchema,
   outputSchema: verifySchema,
   execute: async ({ inputData }) => {
     if (!inputData.approved) {
-      return { ...inputData, errorRate: 0, healthy: false, cost: [] }
+      return { ...inputData, healthy: false, cost: [] }
     }
-    const slo = await querySlo()
     const cost = await costReport()
-    const healthy = slo.errorRate < 0.02 && inputData.vulnerabilities === 0
+    const healthy = inputData.vulnerabilities === 0
     await appendAudit({
       sessionId: inputData.sessionId,
       stage: 'verify',
       status: healthy ? 'success' : 'failed',
-      detail: `errorRate=${slo.errorRate} source=${slo.source}`,
+      detail: `vulnerabilities=${inputData.vulnerabilities} costLive=${cost.live}`,
     })
-    return { ...inputData, errorRate: slo.errorRate, healthy, cost: cost.recommendations }
+    return { ...inputData, healthy, cost: cost.recommendations }
   },
 })
 
@@ -258,7 +256,6 @@ const deliver = createStep({
     summary: z.string(),
     runbooks: z.array(z.string()),
     branch: z.string(),
-    errorRate: z.number(),
     healthy: z.boolean(),
     result: z.string(),
   }),
@@ -268,7 +265,6 @@ const deliver = createStep({
     summary: inputData.plan.summary,
     runbooks: inputData.runbooks.map((r) => r.title),
     branch: inputData.proposal.branch,
-    errorRate: inputData.errorRate,
     healthy: inputData.healthy,
     result: inputData.approved
       ? `Image ${inputData.image} proposed on ${inputData.proposal.branch}. ${inputData.planSummary}`
@@ -286,7 +282,6 @@ export const changeWorkflow = createWorkflow({
     summary: z.string(),
     runbooks: z.array(z.string()),
     branch: z.string(),
-    errorRate: z.number(),
     healthy: z.boolean(),
     result: z.string(),
   }),

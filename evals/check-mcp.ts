@@ -1,8 +1,8 @@
 /**
  * Verifies MCP is connected to the agents:
- * 1. the DevOps MCP server starts over stdio and lists all 8 tools
+ * 1. the DevOps MCP server starts over stdio and lists every expected tool
  * 2. tools execute through MCP and return structured output
- * 3. every registered agent actually carries MCP tools
+ * 3. every registered pipeline agent actually carries MCP tools
  *
  * Run: npm run check:mcp
  */
@@ -13,11 +13,11 @@ try {
   const tools = await listDevopsMcpTools()
   const expected = [
     'devops_inspect-repo',
+    'devops_review-diff',
     'devops_tofu-plan',
     'devops_build-image',
     'devops_trivy-scan',
     'devops_gitops-change',
-    'devops_query-slo',
     'devops_cost-report',
     'devops_search-runbooks',
     'devops_clone-repo',
@@ -30,10 +30,13 @@ try {
     'devops_secret-scan',
     'devops_generate-hardening',
     'devops_generate-ci',
-    'devops_generate-argocd',
     'devops_push-pr',
     'devops_deploy-aws',
     'devops_aws-status',
+    'devops_run-quality-checks',
+    'devops_docker-hub-push',
+    'devops_deploy-ec2',
+    'devops_deploy-local-cloudflare',
   ]
   for (const name of expected) {
     assert.ok(tools[name], `MCP tool present: ${name}`)
@@ -59,13 +62,13 @@ try {
 
   for (const id of [
     'supervisor',
-    'knowledge',
-    'code-iac',
-    'release',
-    'deploy',
-    'sre',
+    'repository-analysis',
+    'code-review',
+    'testing-quality',
     'security',
-    'finops',
+    'build-package',
+    'registry-publisher',
+    'deploy',
   ]) {
     const agent = mastra.getAgentById(id)
     const agentTools = await agent.listTools()
@@ -77,7 +80,7 @@ try {
     console.log(`PASS agent wired to MCP: ${id} [${names.join(', ')}]`)
   }
 
-  console.log('\nMCP connection verified: server -> client -> all 8 agents')
+  console.log('\nMCP connection verified: server -> client -> all 8 pipeline agents')
 } finally {
   await disconnectMcp()
 }

@@ -6,8 +6,10 @@
   "description": "Open-source agentic DevOps platform — local-first, Mastra-based",
   "scripts": {
     "dev": "mastra dev",
-    "build": "mastra build",
-    "check": "tsc --noEmit",
+    "dev:frontend": "vite frontend",
+    "build": "npm run build:frontend && mastra build",
+    "build:frontend": "vite build frontend",
+    "check": "tsc --noEmit && tsc --noEmit -p frontend/tsconfig.json",
     "start": "mastra start",
     "demo": "node --env-file-if-exists=.env demo.ts",
     "evals": "node --env-file-if-exists=.env evals/run.ts",
@@ -16,22 +18,30 @@
     "rag:index": "node --env-file-if-exists=.env scripts/rag-index.ts",
     "evals:scored": "node --env-file-if-exists=.env evals/scored.ts",
     "evals:production": "node --env-file-if-exists=.env evals/production-e2e.ts",
+    "services:db": "docker compose --profile db up -d",
     "services:policy": "docker compose --profile policy up -d",
-    "services:observability": "docker compose --profile observability up -d",
+    "services:app": "docker compose --profile app up -d --build",
     "services:git": "docker compose --profile git up -d",
     "models:pull": "docker compose up -d ollama && docker exec openagentops-ollama ollama pull qwen2.5-coder:3b"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "mastra": "latest",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "vite": "^8.4.3"
   },
   "dependencies": {
     "@mastra/core": "latest",
     "@mastra/libsql": "^1.34.0",
     "@mastra/mcp": "^2.13.0",
     "@mastra/memory": "^1.44.0",
+    "@mastra/pg": "^1.40.1",
     "@mastra/qdrant": "^1.1.8",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.0.0"
   }
 }

@@ -29,7 +29,7 @@ high_risk_deploy if {
 }
 
 allow if {
-  not destructive[_]
+  count(destructive) == 0
   not high_risk_write
   not high_risk_deploy
   not credentials_blocked
@@ -48,7 +48,7 @@ production_blocked if {
 }
 
 reasons contains reason if {
-  destructive[_]
+  count(destructive) > 0
   reason := "Destructive operations are not permitted for agents."
 }
 

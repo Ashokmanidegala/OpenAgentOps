@@ -1,55 +1,126 @@
 # OpenAgentOps
 
-An open-source agentic DevOps platform. Local-first on an 8 GB laptop today, AWS later.
-Built with **Mastra** (TypeScript, Apache 2.0) and designed around a small CPU-only model.
+An open-source agentic DevOps platform. Local-first on an 8 GB laptop, deployable
+to EC2 or locally exposed with a Cloudflare Tunnel.
+Built with **Mastra** (TypeScript, Apache 2.0). Primary model: Google Gemini
+Flash; small local Ollama model as offline fallback.
+
+## CI/CD workflow (Jenkins)
+
+Code lives in GitHub. A push triggers Jenkins (GitHub webhook or `pollSCM`),
+which runs the pipeline in `Jenkinsfile`:
+
+```
+GitHub push → Jenkins → npm ci → unit tests (npm run evals)
+                              → quality checks (npm run check)
+                              → docker build (Dockerfile)
+                              → push image to Docker Hub
+                              → deploy to EC2  OR  local + Cloudflare Tunnel
+```
+
+Setup:
+1. Add Jenkins credentials: `dockerhub-creds` (username + token) and
+   `ec2-ssh-key` (SSH private key for EC2).
+2. Set job env/parameters: `DOCKERHUB_USER`, and for EC2: `EC2_HOST`,
+   `EC2_USER`. Choose `DEPLOY_TARGET` = `ec2`, `local-cloudflare`, `both`
+   or `none`.
+3. Point a GitHub webhook at `http://<jenkins-host>/github-webhook/`
+   (push events). `pollSCM` also checks every 5 minutes as fallback.
+4. EC2 deploy uses `scripts/deploy-ec2.sh` (SSH + `docker pull` + restart with
+   `--restart unless-stopped`, health check on `:4111`).
+5. Local deploy uses `scripts/deploy-local-cloudflare.sh` (run the image on the
+   Jenkins host at `:4111`, then expose it via `cloudflared`; set
+   `CLOUDFLARE_TUNNEL_TOKEN` for a named tunnel, otherwise a temporary quick
+   tunnel URL is printed).
+
+No Kubernetes, Argo CD, or monitoring stack is used for this application.
 
 ## What is implemented
 
-- **8 registered agents** — Supervisor, Knowledge, Code/IaC, Release, Deploy, SRE, Security, FinOps
+- **8 pipeline agents** — Supervisor, Repository Analysis, Code Review, Testing & Quality, Security, Build & Package, Registry Publisher, Deploy
 - **3 durable workflows** — change delivery, incident response, and repo → production intake, all with human approval gates
 - **Repo → production pipeline** — give it a GitHub URL or local folder; it clones into an isolated workspace, detects the stack, generates Dockerfile/compose, builds the image, smoke-tests it, hardens it (live Trivy CVE scan, secrets scan, healthcheck/logging override, fix proposals), and bundles the result with a readiness report
-- **Delivery (Phase 3)** — generates GitHub Actions CI and ArgoCD/K8s manifests; with `openPr: true` and `GITHUB_TOKEN` set, commits the generated files to a feature branch and opens a PR on the source repo (bundle-only fallback otherwise)
-- **Policy engine** — OPA/Rego when available, identical TypeScript rules offline
-- **Local RAG** — four markdown runbooks with deterministic keyword retrieval (no embedding model needed)
-- **DevOps tools** — OpenTofu plan summary, build proposal, Trivy scan, GitOps proposal, Prometheus SLO query, cost report
-- **Audit trail** — append-only JSONL and LibSQL workflow snapshots
+- **Policy engine** — OPA/Rego (`policies/opa/agent-actions.rego`); authoritative fail-closed mode via `OPA_REQUIRED=true` (+ `npm run services:policy`), labelled identical TypeScript rules as offline fallback otherwise
+- **Local RAG** — four markdown runbooks with deterministic keyword retrieval (optional Gemini embeddings into LibSQLVector / PgVector / Qdrant)
+- **DevOps tools** — gated OpenTofu plan (real `tofu plan`, never apply/init), build proposal, Trivy scan, GitOps proposal, AWS cost report via Cost Explorer CLI (honest unavailable without credentials)
+- **Audit trail** — append-only JSONL and workflow snapshots in the configured store (LibSQL locally, PostgreSQL when `DATABASE_URL` is set)
+
+## Technology stack
+
+| Component | Implemented technology |
+|---|---|
+| AI model | Google Gemini Flash (`google/gemini-3.8-flash`), Ollama `qwen2.5-coder:3b` offline fallback |
+| Agent framework | Mastra (`@mastra/core`, `mastra`) |
+| Programming language | TypeScript |
+| Backend | Mastra server / API (`mastra dev/build/start`, `/ui/api/*` routes) |
+| Frontend | React + Vite (`frontend/`, built to `frontend/dist/` and served at `/ui`) |
+| Database / memory | PostgreSQL via `@mastra/pg` when `DATABASE_URL` is set (`npm run services:db`, host port 55432); LibSQL file as zero-setup default |
+| Infrastructure | OpenTofu (`infra/aws/`: VPC, EC2, IAM, S3; local state) |
+| CI/CD | Jenkins (`Jenkinsfile`) triggered from GitHub; image built via `Dockerfile` and pushed to Docker Hub |
+| Containers | Docker image + Docker Compose services (Ollama, OPA, Gitea, Qdrant, Postgres, app) |
+| Security | Trivy live image scan + secrets scan + OPA policy gate |
+| Deployment | EC2 over SSH (`scripts/deploy-ec2.sh`) or local + Cloudflare Tunnel (`scripts/deploy-local-cloudflare.sh`) |
+
+Kubernetes, Argo CD, Prometheus, Grafana and Loki are intentionally **not**
+used for this application.
+
+## Agents (8 pipeline agents)
+
+Registered in `src/mastra/agents/index.ts`, mapped to the Jenkins workflow:
+
+```
+GitHub → Repository Analysis → Code Review → Testing & Quality → Security
+       → Build & Package → Registry Publisher → Deploy (EC2 / Cloudflare)
+                      Supervisor plans/coordinates; Jenkinsfile executes
+```
+
+| Agent id | Display name | Responsibility & tools |
+|---|---|---|
+| `supervisor` | Supervisor | Bounded read-only plan (max 5 steps) across pipeline stages; `inspect-repo` |
+| `repositoryAnalysis` | Repository Analysis | Understands the repo: `inspect-repo` + `detect-stack`, read-only |
+| `codeReview` | Code Review | Reviews git changes: `review-diff` + `inspect-repo`, read-only |
+| `testingQuality` | Testing & Quality | Runs allowlisted `test/lint/typecheck/check` npm scripts with secret-stripped env |
+| `security` | Security | Trivy CVE + secrets scan + security runbooks before packaging |
+| `buildPackage` | Build & Package | Packages app + dependencies into a Docker image and smoke-tests it (`docker-build`, `smoke-test`, `generate-production`, `detect-stack`) |
+| `registryPublisher` | Registry Publisher | Pushes the packaged image to Docker Hub (`docker-hub-push`) |
+| `deploy` | Deploy | Deploys to EC2 (`deploy-ec2`) or locally via Cloudflare Tunnel (`deploy-local-cloudflare`) |
+
+Removed (not part of the new workflow): Knowledge, Infrastructure (Code/IaC),
+Incident Response, Cost Optimization, Monitoring, Release.
 
 ## The change workflow
 
 ```
 request → intake → knowledge → plan → guard → approve → build → verify → deliver
-                      │           │       │        │         │        │
-                   runbooks   supervisor   OPA    suspend  build+  SLO+
-                                                    /resume  scan   FinOps
+                       │           │       │        │         │        │
+                    runbooks   supervisor   OPA    suspend  build+  cost
+                                                     /resume  scan   report
 ```
 
 `approve` uses Mastra's native `suspend()` / `resume()`. A suspended run is stored in
-LibSQL and can be resumed after a process restart.
+the configured storage backend (LibSQL locally, PostgreSQL when `DATABASE_URL`
+is set) and can be resumed after a process restart.
 
 ## The incident workflow
 
 ```
 alert → triage → guard → approve → remediate → postmortem → deliver
           │                          │
-       SLO + runbook            high severity only
+      runbook                 high severity only
 ```
 
-Remediation writes a rollback/escalation ticket. It never mutates production.
+Runbook-based diagnosis only (no live metrics source). Remediation writes a
+rollback/escalation ticket and never mutates production.
 
 ## Model configuration (Gemini-first)
 
 Agents resolve their model per-agent: `SUPERVISOR_MODEL` / `CODE_IAC_MODEL` /
 `SECURITY_MODEL` (strong agents) and `WORKER_MODEL` (routine agents), falling
 back to `MASTRA_MODEL`, then to a local Ollama endpoint (`qwen2.5-coder:3b`).
+See `.env.example`. The API key lives only in the gitignored `.env`.
 
-The current `.env` uses Gemini via API key — all agents on
-`google/gemini-3.8-flash`. Pro-class models (`gemini-3.1-pro-preview`,
-`gemini-2.5-pro`) were tested but returned zero-quota / retired errors on the
-free tier; point the strong-agent vars at a Pro model once billing is enabled.
-See `.env.example`. The key itself lives only in the gitignored `.env`.
-
-Workflow graphs still own control flow and every external action goes through
-a typed MCP tool, so even on a small model the platform stays safe. If the
+Workflow graphs own control flow and every external action goes through a
+typed MCP tool, so even on a small model the platform stays safe. If the
 model endpoint is unreachable, the plan step falls back to a deterministic
 plan and the run still completes.
 
@@ -57,11 +128,14 @@ plan and the run still completes.
 
 ```bash
 npm install
-npm run check          # TypeScript
-npm run evals          # 5 policy + retrieval scenarios
+npm run check          # TypeScript (backend + frontend)
+npm run evals          # deterministic scenario checks
 npm run demo           # both workflows, including suspend/resume
 npm run check:mcp      # verify MCP server -> client -> agents connection
+npm run build          # React frontend + Mastra build
 npm run dev            # Mastra Studio at http://localhost:4111
+npm run dev:frontend   # React UI dev server at http://localhost:5173/ui (proxies /ui/api to :4111)
+npm run services:app   # run the Docker image locally at :4111
 # offline alternative: unset the *_MODEL vars and run `npm run models:pull`
 ```
 
@@ -74,18 +148,18 @@ REQUEST="delete production database" npm run demo
 Optional services run as Docker Compose profiles:
 
 ```bash
-npm run services:policy         # OPA on :8181
-npm run services:observability  # Prometheus on :9090
+npm run services:db             # PostgreSQL (+pgvector) on :55432 — opt-in via DATABASE_URL
+npm run services:policy         # OPA on :8181 — required when OPA_REQUIRED=true (fail-closed)
 npm run services:git            # Gitea on :3000
-docker compose --profile vector up -d   # Qdrant on :6333 (later RAG upgrade)
+docker compose --profile vector up -d   # Qdrant on :6333
 ```
 
-## Repo → production (Phase 1)
+## Repo → production pipeline
 
 ```
 source → intake → analyze → plan → guard → approve → transform → build → verify → deliver
-(GitHub URL    clone/copy  stack      LLM      OPA     human     Dockerfile  docker  HTTP    tar.gz
- or local dir)  workspace   detection  plan             gate      + compose   build   smoke   bundle
+(GitHub URL    clone/copy  stack      LLM      OPA     human     Dockerfile  docker  cost   tar.gz
+ or local dir)  workspace   detection  plan             gate      + compose   build   report  bundle
 ```
 
 ```bash
@@ -100,58 +174,44 @@ Build/smoke run when the Docker daemon is up; otherwise the bundle is still
 delivered with `buildSkipped: true`. Run the bundle with
 `docker compose -f docker-compose.prod.yml up --build`.
 
-**Hardening (Phase 2)** runs after smoke verification:
-- **CVE scan** — live Trivy scan of the built image (local binary, else the
-  official Docker image against a `docker save` tarball; the ~150 MiB vuln DB
-  is cached in `.data/trivy-cache` after the first download)
-- **Secrets scan** — built-in credential-pattern scanner (AWS/GitHub/OpenAI/
-  Google keys, private keys, secret assignments; findings always redacted)
+**Hardening** runs after smoke verification:
+- **CVE scan** — live Trivy scan of the built image (local binary, else official
+  Docker image against a `docker save` tarball; vuln DB cached in `.data/trivy-cache`)
+- **Secrets scan** — credential-pattern scanner (AWS/GitHub/OpenAI/Google keys,
+  private keys, secret assignments; findings always redacted)
 - **Overrides** — `docker-compose.override.yml` (healthcheck + log rotation)
-  and `OBSERVABILITY.md` (per-framework metrics guidance)
-- **Reports** — `SECURITY-FIXES.md` (upgrade paths + secret remediation) and
-  `PRODUCTION-READINESS.md` (stack, build/smoke results, scan counts,
-  go-live checklist), both included in the bundle
+  and `OBSERVABILITY.md` (per-framework metrics guidance for target apps)
+- **Reports** — `SECURITY-FIXES.md` and `PRODUCTION-READINESS.md`, included in the bundle
 
-**AWS deploy (Phase 4)** — with `deployAws: true` the workflow's final
-`deploy-aws` step ships the bundle to EC2 over SSH and starts it with Docker
-Compose (remote health check included). Infrastructure lives in `infra/aws`
-(OpenTofu): VPC, EC2 worker(s) with Docker + Compose preinstalled, IAM role,
-private S3 bucket. Plan/apply with `scripts/aws-plan.ps1` (creates the SSH
-key pair, pins SSH to your IP /32, dev size 1× t3.medium; set `$env:WORKER_TYPE=t3.micro`
-for free-tier). Deploy target comes from `.env` (`AWS_DEPLOY_HOST`,
-`AWS_DEPLOY_USER`, `AWS_SSH_KEY`). Verified live in ap-south-1: sample app
-deployed and answering HTTP 200 on the instance. Tear down with
-`tofu destroy` in `infra/aws`.
+**Delivery** — the transform step generates `.github/workflows/ci.yml`
+(test → build → Trivy scan → GHCR push on main) for target repos. A final
+`deliver-pr` step honors the optional `openPr` input: with a GitHub source and
+`GITHUB_TOKEN` in `.env`, it commits the generated files to
+`openagentops/production-<session>` and opens a PR (never the default branch).
+Without those, it degrades to bundle-only with an explicit `prReason`.
 
-**Polish (Phase 5)**
-- **Custom UI** at `/ui` on the Mastra server: paste a repo URL, toggle PR/AWS, approve at the gate, watch status by polling, download the bundle. Async jobs (`/ui/api/run|status|approve|bundles`) keep long builds off the server request timeout
-- **Vector RAG** — runbooks embedded with Gemini (`gemini-embedding-001`) into LibSQLVector by default or Qdrant when `QDRANT_URL` is set (`npm run rag:index`); `search-runbooks` uses hybrid vector→keyword fallback. Docker not required for the default store
-- **Scored evals** (`npm run evals:scored`) — Supervisor scenarios scored deterministically (schema validity, step bounds, risk sanity, destructive-request handling), each call bounded by a 45–60s timeout with fallback
-
-**Delivery (Phase 3)** — the transform step also generates
-`.github/workflows/ci.yml` (test → build → Trivy scan → GHCR push on main)
-and `argocd/application.yaml` + `k8s/` manifests. A final `deliver-pr` step
-honors the optional `openPr` input: with a GitHub source and `GITHUB_TOKEN`
-in `.env`, it commits the generated files to `openagentops/production-<session>`
-and opens a PR (never the default branch). Without those, it degrades to
-bundle-only with an explicit `prReason`. Try it:
-`OPEN_PR=true npm run demo:repo -- https://github.com/<user>/<repo>`
+**AWS EC2 substrate** — `infra/aws` (OpenTofu) creates VPC, EC2 worker(s) with
+Docker + Compose preinstalled, IAM role, and private S3 bucket. Plan/apply with
+`scripts/aws-plan.ps1` (creates the SSH key pair, pins SSH to your IP /32,
+dev size 1× t3.medium; set `$env:WORKER_TYPE=t3.micro` for free-tier). The
+repo→production workflow's `deploy-aws` step ships a bundle to EC2 over SSH;
+the Jenkins pipeline deploys the Docker Hub image to EC2 directly.
 
 ## MCP connection
 
 Agents get their tools through the Model Context Protocol instead of imports:
 
 ```
-src/mastra/mcp/server.ts   MCPServer exposing the 8 DevOps tools
+src/mastra/mcp/server.ts   MCPServer exposing the DevOps tools
 src/mastra/mcp/stdio.ts    stdio entry point (node src/mastra/mcp/stdio.ts)
 src/mastra/mcp/client.ts   MCPClient -> listTools() -> passed to agents
 ```
 
-`src/mastra/index.ts` loads the tools at startup and builds all 8 agents with
+`src/mastra/index.ts` loads the tools at startup and builds all 8 pipeline agents with
 them (`devops_inspect-repo`, `devops_search-runbooks`, …). If the MCP server
 cannot start, agents fall back to the same tool implementations imported
 directly. The server is also registered on the Mastra instance, so external
-MCP clients can reach it at `/api/mcp/devops/mcp` when the server runs.
+MCP clients can reach `/api/mcp/devops/mcp` when the server runs.
 
 Note: the stdio client spawns `stdio.ts` from the source tree, so it works in
 dev/demo. In a bundled production build (`mastra build`), swap the stdio
@@ -160,46 +220,50 @@ command for the HTTP endpoint of a deployed MCP server.
 ## Layout
 
 ```
+openAgentOps/
+├── Dockerfile, .dockerignore   app image for Docker Hub / EC2 / local deploy
+├── Jenkinsfile                 CI/CD: tests → quality → build → push → deploy
+├── docker-compose.yml          local app + optional db / policy / vector services
+├── package.json                scripts and dependencies
+├── README.md, .env.example     docs and configuration template
+├── frontend/                   React + Vite UI (built to frontend/dist, served at /ui)
+├── src/mastra/                 agents, tools, workflows, policies, MCP, UI routes
+├── evals/                      test scenarios and sample-app fixture
+├── scripts/                    Jenkins deploy scripts + aws-plan.ps1 + rag-index.ts
+├── policies/opa/               Rego policy rules
+├── knowledge/runbooks/         operational runbooks
+└── infra/aws/                  OpenTofu: VPC, EC2, IAM, S3
+```
+
+Detailed `src/mastra/` layout:
+
+```
+Dockerfile          application image for Docker Hub / EC2 / local deploy
+Jenkinsfile         CI/CD pipeline (tests, quality, package, push, deploy)
+scripts/            deploy-ec2.sh, deploy-local-cloudflare.sh, aws-plan.ps1, rag-index.ts
+frontend/           React + Vite UI (built to frontend/dist, served at /ui)
 src/mastra/
-  agents/           8 narrow agents
-  workflows/        change-workflow.ts, incident-workflow.ts
-  tools/            inspect-repo.ts, devops-tools.ts
-  policies/         rules.ts, opa.ts (offline fallback + OPA client)
+  agents/           8 pipeline agents
+  workflows/        change-workflow.ts, incident-workflow.ts, repo-to-production-workflow.ts
+  tools/            inspect-repo.ts, devops-tools.ts, code-review.ts, quality-tools.ts, ...
+  policies/         rules.ts, opa.ts (offline fallback + authoritative OPA client)
   mcp/              server.ts, stdio.ts, client.ts
-  knowledge/        runbooks.ts (local retriever)
+  knowledge/        runbooks.ts, embeddings.ts, rag.ts, vector-store.ts
   config/           model.ts, services.ts
   audit.ts          append-only JSONL
   index.ts          Mastra instance: agents, workflows, storage
+  ui/               /ui routes serving the React build
 knowledge/runbooks/ four operational runbooks
 policies/opa/       agent-actions.rego
-observability/      prometheus.yml
 evals/run.ts        scenario checks
 infra/aws/          OpenTofu: VPC, workers, IAM, S3
 ```
 
-## Local → AWS
+## Local → EC2
 
-| Local | AWS |
+| Local | EC2 / Cloudflare |
 |---|---|
-| Ollama `/v1` | vLLM on a g5.xlarge with an internal ALB |
-| LibSQL file | PostgreSQL on EC2 |
-| Markdown runbooks + keyword search | Qdrant + embeddings |
-| Regex/OPA fallback | OPA as an authoritative gate |
-| `registry.local` demo | Harbor with S3 backend |
-| `gitopsChange` proposal file | Gitea PR + ArgoCD sync |
-| Docker Compose | Self-managed Kubernetes on EC2 (kops/kubeadm) |
-
-Agent and workflow code does not change — only endpoint configuration.
-
-Apply the AWS substrate with OpenTofu:
-
-```bash
-cd infra/aws && tofu init && tofu plan && tofu apply
-```
-
-## Remaining work
-
-- Replace keyword retrieval with Qdrant + embeddings
-- Replace simulated build/scan/deploy with real Tekton, Trivy, cosign, Harbor, ArgoCD
-- Run OPA authoritatively in the delivery workflow
-- Add scored datasets and experiments for agent quality
+| LibSQL file (`.data/openagentops.db`) by default; PostgreSQL when `DATABASE_URL` is set | PostgreSQL on the EC2 host (`npm run services:db`) |
+| `npm run dev` / `npm run services:app` | Jenkins pushes image to Docker Hub → `deploy-ec2.sh` or `deploy-local-cloudflare.sh` |
+| Ollama offline fallback | Gemini Flash API via `.env` |
+| React UI at `http://localhost:4111/ui` | EC2 `:4111` or Cloudflare Tunnel public URL |

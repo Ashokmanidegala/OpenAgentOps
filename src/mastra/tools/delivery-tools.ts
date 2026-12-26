@@ -19,9 +19,6 @@ export const GENERATED_PATHS = [
   'SECURITY-FIXES.md',
   'PRODUCTION-READINESS.md',
   '.github/workflows/ci.yml',
-  'argocd/application.yaml',
-  'k8s/deployment.yaml',
-  'k8s/service.yaml',
 ]
 
 export function parseGithubSource(source: string): { owner: string; repo: string } | null {
@@ -100,109 +97,6 @@ ${steps.join('\n')}
   await mkdir(path.dirname(target), { recursive: true })
   await writeFile(target, yaml, 'utf8')
   return { files: [{ path: '.github/workflows/ci.yml', description: 'GitHub Actions CI: test → build → Trivy scan → GHCR push' }] }
-}
-
-/** Generate ArgoCD Application + plain K8s manifests for the productionized app. */
-export async function generateArgoCd(workspace: string, a: StackAnalysis, source: string) {
-  const gh = parseGithubSource(source)
-  const image = `${imageRefFor(a, source)}:latest`
-  const repoUrl = source.startsWith('http') || source.startsWith('git@')
-    ? source
-    : 'https://github.com/<owner>/<repo>.git'
-
-  const deployment = `apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: ${a.serviceName}
-  labels:
-    app: ${a.serviceName}
-    managed-by: openagentops
-spec:
-  replicas: 2
-  selector:
-    matchLabels:
-      app: ${a.serviceName}
-  template:
-    metadata:
-      labels:
-        app: ${a.serviceName}
-    spec:
-      containers:
-        - name: ${a.serviceName}
-          image: ${image}
-          ports:
-            - containerPort: ${a.port}
-          resources:
-            requests:
-              cpu: 100m
-              memory: 128Mi
-            limits:
-              cpu: 500m
-              memory: 512Mi
-          readinessProbe:
-            httpGet:
-              path: /
-              port: ${a.port}
-            initialDelaySeconds: 5
-            periodSeconds: 10
-          livenessProbe:
-            httpGet:
-              path: /
-              port: ${a.port}
-            initialDelaySeconds: 20
-            periodSeconds: 30
-`
-
-  const service = `apiVersion: v1
-kind: Service
-metadata:
-  name: ${a.serviceName}
-  labels:
-    app: ${a.serviceName}
-spec:
-  type: ClusterIP
-  selector:
-    app: ${a.serviceName}
-  ports:
-    - port: 80
-      targetPort: ${a.port}
-`
-
-  const application = `apiVersion: argoproj.io/v1alpha1
-kind: Application
-metadata:
-  name: ${a.serviceName}
-  namespace: argocd
-spec:
-  project: default
-  source:
-    repoURL: ${repoUrl}
-    targetRevision: HEAD
-    path: k8s
-  destination:
-    server: https://kubernetes.default.svc
-    namespace: production
-  syncPolicy:
-    automated:
-      prune: true
-      selfHeal: true
-`
-
-  const k8sDir = path.join(workspace, 'k8s')
-  const argoDir = path.join(workspace, 'argocd')
-  await mkdir(k8sDir, { recursive: true })
-  await mkdir(argoDir, { recursive: true })
-  await writeFile(path.join(k8sDir, 'deployment.yaml'), deployment, 'utf8')
-  await writeFile(path.join(k8sDir, 'service.yaml'), service, 'utf8')
-  await writeFile(path.join(argoDir, 'application.yaml'), application, 'utf8')
-
-  return {
-    files: [
-      { path: 'k8s/deployment.yaml', description: 'Deployment with resources + probes' },
-      { path: 'k8s/service.yaml', description: 'ClusterIP service' },
-      { path: 'argocd/application.yaml', description: `ArgoCD Application (${gh ? `${gh.owner}/${gh.repo}` : 'placeholder repo URL'})` },
-    ],
-  }
 }
 
 export type PushPrResult = { pushed: boolean; prUrl: string; reason: string }
@@ -293,14 +187,6 @@ export const generateCiTool = createTool({
   inputSchema: z.object({ workspace: z.string(), analysis: analysisInput, source: z.string() }),
   outputSchema: filesOutput,
   execute: async ({ workspace, analysis, source }) => generateCi(workspace, analysis, source),
-})
-
-export const generateArgoCdTool = createTool({
-  id: 'generate-argocd',
-  description: 'Generate ArgoCD Application + Kubernetes Deployment/Service manifests for a productionized app.',
-  inputSchema: z.object({ workspace: z.string(), analysis: analysisInput, source: z.string() }),
-  outputSchema: filesOutput,
-  execute: async ({ workspace, analysis, source }) => generateArgoCd(workspace, analysis, source),
 })
 
 export const pushPrTool = createTool({

@@ -1,0 +1,13 @@
+node_modules/
+frontend/dist/
+.mastra/
+.data/
+.git/
+.env
+.env.*
+!.env.example
+*.log
+*.tar.gz
+infra/aws/*.tfstate
+infra/aws/tfplan
+infra/aws/.terraform/

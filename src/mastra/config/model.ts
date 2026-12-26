@@ -10,7 +10,8 @@
  *
  * Routing intent:
  * - Supervisor / Code-IaC / Security → strong model (planning, judgement)
- * - Knowledge / Release / Deploy / SRE / FinOps → fast model (tool loops)
+ * - Repository Analysis / Code Review / Testing & Quality / Security /
+ *   Build & Package / Registry Publisher / Deploy → fast model (tool loops)
  *
  * Setting none of these falls back to local Ollama (OpenAI-compatible),
  * so the platform still runs fully offline.

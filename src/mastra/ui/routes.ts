@@ -2,7 +2,6 @@ import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { registerApiRoute } from '@mastra/core/server'
 import { projectRoot } from '../mcp/client.ts'
-import { PAGE_HTML } from './page.ts'
 
 type AnyRun = {
   runId: string
@@ -49,9 +48,46 @@ function track(run: AnyRun, promise: Promise<unknown>, job: Job): void {
   void run
 }
 
+/**
+ * Built React frontend (frontend/ -> frontend/dist via `npm run build:frontend`,
+ * chained into `npm run build` and the Dockerfile).
+ */
+const frontendDist = path.join(projectRoot, 'frontend', 'dist')
+
+const ASSET_TYPES: Record<string, string> = {
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.html': 'text/html',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json',
+  '.woff2': 'font/woff2',
+}
+
+export const uiAssetRoute = registerApiRoute('/ui/assets/:file', {
+  method: 'GET',
+  handler: async (c) => {
+    const file = c.req.param('file')
+    // Single path segment only — no traversal outside dist/assets.
+    if (!/^[a-zA-Z0-9._-]+$/.test(file)) return c.json({ error: 'invalid asset name' }, 400)
+    const assetPath = path.join(frontendDist, 'assets', file)
+    const info = await stat(assetPath).catch(() => null)
+    if (!info?.isFile()) return c.json({ error: 'asset not found' }, 404)
+    c.header('content-type', ASSET_TYPES[path.extname(file)] ?? 'application/octet-stream')
+    // Vite asset filenames are content-hashed — safe to cache forever.
+    c.header('cache-control', 'public, max-age=31536000, immutable')
+    return c.body(await readFile(assetPath))
+  },
+})
+
 export const uiPageRoute = registerApiRoute('/ui', {
   method: 'GET',
-  handler: async (c) => c.html(PAGE_HTML),
+  handler: async (c) => {
+    const indexPath = path.join(frontendDist, 'index.html')
+    const info = await stat(indexPath).catch(() => null)
+    if (info?.isFile()) return c.html(await readFile(indexPath, 'utf8'))
+    return c.text('React UI not built yet — run `npm run build:frontend` (or `npm run build`).', 404)
+  },
 })
 
 export const uiRunRoute = registerApiRoute('/ui/api/run', {

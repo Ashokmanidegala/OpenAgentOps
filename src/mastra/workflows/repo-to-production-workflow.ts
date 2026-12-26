@@ -20,7 +20,7 @@ import {
   type ImageScan,
   type SecretFinding,
 } from '../tools/hardening-tools.ts'
-import { generateArgoCd, generateCi, pushPr } from '../tools/delivery-tools.ts'
+import { generateCi, pushPr } from '../tools/delivery-tools.ts'
 import { deployBundleAws } from '../tools/aws-tools.ts'
 
 /** Bound LLM calls so a hung provider falls back instead of stalling the run. */
@@ -204,7 +204,8 @@ const plan = createStep({
 
 const guard = createStep({
   id: 'guard',
-  description: 'OPA policy gate before any files are generated.',
+  description:
+    'OPA policy gate before any files are generated. Authoritative and fail-closed when OPA_REQUIRED=true; labelled TypeScript fallback otherwise.',
   inputSchema: planOut,
   outputSchema: guardOut,
   execute: async ({ inputData }) => {
@@ -218,7 +219,7 @@ const guard = createStep({
       sessionId: inputData.sessionId,
       stage: 'guard',
       status: decision.allowed ? 'allowed' : 'blocked',
-      detail: decision.reasons.join(' '),
+      detail: `[${decision.source ?? 'typescript-fallback'}] ${decision.reasons.join(' ')}`,
     })
     return { ...inputData, allowed: decision.allowed, reasons: decision.reasons }
   },
@@ -263,8 +264,7 @@ const transform = createStep({
     if (!inputData.approved) return { ...inputData, ...emptyTransform }
     const result = await generateProductionFiles(inputData.workspace, inputData.analysis)
     const ci = await generateCi(inputData.workspace, inputData.analysis, inputData.source)
-    const argo = await generateArgoCd(inputData.workspace, inputData.analysis, inputData.source)
-    const files = [...result.files, ...ci.files, ...argo.files]
+    const files = [...result.files, ...ci.files]
     await appendAudit({
       sessionId: inputData.sessionId,
       stage: 'transform',
@@ -597,7 +597,7 @@ const deployAwsStep = createStep({
 
 export const repoToProductionWorkflow = createWorkflow({
   id: 'repo-to-production-workflow',
-  description: 'Intake a GitHub repo or local folder, detect its stack, generate production files + CI + ArgoCD manifests, build + smoke-test, harden (CVE/secrets scan, healthcheck, fix proposals), deliver a bundle with a readiness report, and optionally open a GitHub PR (openPr).',
+  description: 'Intake a GitHub repo or local folder, detect its stack, generate production files + CI, build + smoke-test, harden (CVE/secrets scan, healthcheck, fix proposals), deliver a bundle with a readiness report, and optionally open a GitHub PR (openPr).',
   inputSchema: z.object({ source: z.string().min(1), openPr: z.boolean().optional(), deployAws: z.boolean().optional() }),
   outputSchema: z.object({
     source: z.string(),

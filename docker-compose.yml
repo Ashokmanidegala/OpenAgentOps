@@ -1,4 +1,18 @@
 services:
+  # OpenAgentOps application image (built by the Jenkins pipeline).
+  app:
+    build: .
+    image: openagentops/openagentops:latest
+    container_name: openagentops-app
+    profiles: ["app"]
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      - "4111:4111"
+    depends_on:
+      - postgres
+
   ollama:
     image: ollama/ollama:latest
     container_name: openagentops-ollama
@@ -12,20 +26,13 @@ services:
     image: openpolicyagent/opa:latest
     container_name: openagentops-opa
     profiles: ["policy"]
-    command: ["run", "--server", "--set=decision_logs.console=true", "/policies"]
+    # --addr 0.0.0.0: OPA defaults to localhost inside the container, which
+    # Docker port publishing cannot reach from the host.
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--set=decision_logs.console=true", "/policies"]
     volumes:
       - ./policies/opa:/policies:ro
     ports:
       - "8181:8181"
-
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: openagentops-prometheus
-    profiles: ["observability"]
-    volumes:
-      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-    ports:
-      - "9090:9090"
 
   gitea:
     image: gitea/gitea:latest
@@ -47,7 +54,25 @@ services:
     volumes:
       - qdrant-data:/qdrant/storage
 
+  # PostgreSQL (Mastra storage + memory + PgVector) — pgvector image includes
+  # the pgvector extension PgVector needs. Opt-in via profile `db` +
+  # DATABASE_URL; without it the app uses the local LibSQL file.
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: openagentops-postgres
+    profiles: ["db"]
+    environment:
+      POSTGRES_USER: openagentops
+      POSTGRES_PASSWORD: openagentops
+      POSTGRES_DB: openagentops
+    # Host port 55432 (not 5432) to avoid clashing with a local PostgreSQL install.
+    ports:
+      - "55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
 volumes:
   ollama-models:
   gitea-data:
   qdrant-data:
+  postgres-data:

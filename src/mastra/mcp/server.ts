@@ -3,11 +3,11 @@ import {
   buildImageTool,
   costTool,
   gitopsChangeTool,
-  sloTool,
   tofuPlanTool,
   trivyScanTool,
 } from '../tools/devops-tools.ts'
 import { inspectRepoTool } from '../tools/inspect-repo.ts'
+import { reviewDiffTool } from '../tools/code-review.ts'
 import {
   cloneRepoTool,
   createBundleTool,
@@ -22,12 +22,14 @@ import {
   secretScanTool,
   trivyImageScanTool,
 } from '../tools/hardening-tools.ts'
-import {
-  generateArgoCdTool,
-  generateCiTool,
-  pushPrTool,
-} from '../tools/delivery-tools.ts'
+import { generateCiTool, pushPrTool } from '../tools/delivery-tools.ts'
 import { awsStatusTool, deployAwsTool } from '../tools/aws-tools.ts'
+import { runQualityChecksTool } from '../tools/quality-tools.ts'
+import {
+  deployEc2Tool,
+  deployLocalCloudflareTool,
+  dockerHubPushTool,
+} from '../tools/pipeline-tools.ts'
 
 /**
  * The OpenAgentOps DevOps toolbox, exposed over MCP.
@@ -42,11 +44,11 @@ export const devopsMcpServer = new MCPServer({
   version: '0.1.0',
   tools: {
     'inspect-repo': inspectRepoTool,
+    'review-diff': reviewDiffTool,
     'tofu-plan': tofuPlanTool,
     'build-image': buildImageTool,
     'trivy-scan': trivyScanTool,
     'gitops-change': gitopsChangeTool,
-    'query-slo': sloTool,
     'cost-report': costTool,
     'search-runbooks': runbookSearchTool,
     'clone-repo': cloneRepoTool,
@@ -59,9 +61,12 @@ export const devopsMcpServer = new MCPServer({
     'secret-scan': secretScanTool,
     'generate-hardening': generateHardeningTool,
     'generate-ci': generateCiTool,
-    'generate-argocd': generateArgoCdTool,
     'push-pr': pushPrTool,
     'deploy-aws': deployAwsTool,
     'aws-status': awsStatusTool,
+    'run-quality-checks': runQualityChecksTool,
+    'docker-hub-push': dockerHubPushTool,
+    'deploy-ec2': deployEc2Tool,
+    'deploy-local-cloudflare': deployLocalCloudflareTool,
   },
 })

@@ -1,6 +1,6 @@
 # High error rate incident
 
-Tags: sre, incident, error-rate, rollback, slo
+Tags: sre, monitoring, incident, incident-response, error-rate, rollback, slo
 
 1. Confirm the alert against Prometheus: error rate over 5 minutes.
 2. Correlate with the most recent deployment in the change log.

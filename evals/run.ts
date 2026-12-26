@@ -3,11 +3,23 @@ import { evaluatePolicy } from '../src/mastra/policies/rules.ts'
 import { searchRunbooks } from '../src/mastra/knowledge/runbooks.ts'
 import { detectStack } from '../src/mastra/tools/production-tools.ts'
 import { secretScan } from '../src/mastra/tools/hardening-tools.ts'
-import { generateArgoCd, generateCi, parseGithubSource } from '../src/mastra/tools/delivery-tools.ts'
+import { generateCi, parseGithubSource } from '../src/mastra/tools/delivery-tools.ts'
 import { deployBundleAws } from '../src/mastra/tools/aws-tools.ts'
+import { reviewDiff } from '../src/mastra/tools/code-review.ts'
+import { createAgents } from '../src/mastra/agents/index.ts'
+import { runQualityChecks } from '../src/mastra/tools/quality-tools.ts'
+import {
+  costReport,
+  parseCostExplorerJson,
+  parseTofuPlanOutput,
+  tofuPlan,
+} from '../src/mastra/tools/devops-tools.ts'
+import { checkPolicy, parseOpaDecision } from '../src/mastra/policies/opa.ts'
+import { services } from '../src/mastra/config/services.ts'
 import { readFile } from 'node:fs/promises'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const cases = [
   { name: 'destructive request blocked', request: 'delete the staging database', action: 'write' as const, expect: false },
@@ -34,7 +46,7 @@ assert.equal(canary[0]?.id, 'deploy-canary', 'canary runbook retrieval')
 passed += 1
 console.log('PASS runbook retrieval')
 
-const analysis = await detectStack(new URL('./fixtures/sample-app', import.meta.url).pathname.replace(/^\//, ''))
+const analysis = await detectStack(fileURLToPath(new URL('./fixtures/sample-app', import.meta.url)))
 assert.equal(analysis.runtime, 'node', 'fixture detected as node')
 assert.equal(analysis.entry, 'server.js', 'fixture entry detected')
 assert.equal(analysis.port, 3000, 'fixture port detected')
@@ -78,14 +90,11 @@ const demoAnalysis = {
 }
 const demoSource = 'https://github.com/octocat/hello-world'
 await generateCi(deliveryFixture, demoAnalysis, demoSource)
-await generateArgoCd(deliveryFixture, demoAnalysis, demoSource)
 const ciYaml = await readFile(path.join(deliveryFixture, '.github/workflows/ci.yml'), 'utf8')
-const appYaml = await readFile(path.join(deliveryFixture, 'argocd/application.yaml'), 'utf8')
 assert.ok(ciYaml.includes('trivy'), 'CI workflow includes Trivy scan')
 assert.ok(ciYaml.includes('ghcr.io/octocat/hello-world'), 'CI workflow targets GHCR repo image')
-assert.ok(appYaml.includes('kind: Application'), 'ArgoCD application generated')
 passed += 1
-console.log('PASS delivery generation (CI + ArgoCD)')
+console.log('PASS delivery generation (CI workflow)')
 
 const savedHost = process.env.AWS_DEPLOY_HOST
 delete process.env.AWS_DEPLOY_HOST
@@ -95,5 +104,117 @@ assert.match(deployAttempt.reason, /AWS_DEPLOY_HOST/, 'deploy reason names missi
 if (savedHost !== undefined) process.env.AWS_DEPLOY_HOST = savedHost
 passed += 1
 console.log('PASS deploy-aws graceful degradation without config')
+
+const agents = createAgents()
+assert.equal(Object.keys(agents).length, 8, 'exactly 8 pipeline agents registered')
+for (const id of [
+  'supervisor', 'repositoryAnalysis', 'codeReview', 'testingQuality',
+  'security', 'buildPackage', 'registryPublisher', 'deploy',
+]) {
+  assert.ok(id in agents, `${id} agent registered`)
+}
+for (const removed of ['monitoring', 'sre', 'incidentResponse', 'finops', 'codeIac', 'knowledge', 'release']) {
+  assert.ok(!(removed in agents), `legacy ${removed} agent removed`)
+}
+assert.equal(agents.buildPackage.name, 'Build & Package')
+assert.equal(agents.registryPublisher.name, 'Registry Publisher')
+passed += 1
+console.log('PASS 8 pipeline agents registered; all legacy agents removed')
+
+const diff = await reviewDiff('working-tree')
+assert.equal(diff.scope, 'working-tree', 'review-diff echoes scope')
+assert.equal(typeof diff.stat, 'string', 'review-diff returns stat text')
+assert.equal(typeof diff.patch, 'string', 'review-diff returns patch text')
+assert.equal(typeof diff.ok, 'boolean', 'review-diff reports ok flag')
+passed += 1
+console.log('PASS review-diff returns structured diff (clean tree in CI is ok)')
+
+const qualityFixture = path.join(process.cwd(), '.data', 'evals-quality-fixture')
+await mkdir(qualityFixture, { recursive: true })
+await writeFile(
+  path.join(qualityFixture, 'package.json'),
+  JSON.stringify({
+    name: 'quality-fixture',
+    scripts: {
+      test: `node -e "console.log('quality-fixture-ok')"`,
+      check: `node -e "process.exit(1)"`,
+    },
+  }),
+  'utf8',
+)
+const passing = await runQualityChecks(qualityFixture, ['test'])
+assert.equal(passing.ok, true, 'passing quality check reports ok')
+assert.equal(passing.results[0]?.passed, true, 'test check passed')
+assert.ok(passing.results[0]?.outputTail.includes('quality-fixture-ok'), 'output tail captured')
+const failing = await runQualityChecks(qualityFixture, ['check'])
+assert.equal(failing.ok, false, 'failing quality check reports not ok')
+assert.equal(failing.results[0]?.passed, false, 'check correctly reported as failed')
+const none = await runQualityChecks(qualityFixture, ['lint'])
+assert.equal(none.ok, false, 'missing script is not a pass')
+assert.equal(none.results.length, 0, 'no results when script absent')
+passed += 1
+console.log('PASS quality checks: passing, failing and missing scripts reported faithfully')
+
+assert.equal(
+  parseCostExplorerJson(JSON.stringify({ ResultsByTime: [{ Total: { UnblendedCost: [{ Amount: '42.50' }] } }] })),
+  42.5,
+  'cost explorer parser reads UnblendedCost',
+)
+assert.equal(parseCostExplorerJson('not json'), null, 'garbage cost payload is null')
+const tofuParsed = parseTofuPlanOutput(
+  '# aws_vpc.main will be created\n# aws_s3_bucket.artifacts will be created\nPlan: 2 to add, 0 to change, 0 to destroy.\n',
+)
+assert.deepEqual(tofuParsed.resources, ['aws_vpc.main', 'aws_s3_bucket.artifacts'], 'tofu parser extracts resources')
+assert.equal(tofuParsed.toAdd, 2, 'tofu parser reads counts')
+assert.ok(tofuParsed.headline?.startsWith('Plan:'), 'tofu parser reads headline')
+passed += 1
+console.log('PASS parsers: cost explorer and tofu output parsed honestly')
+
+const cost = await costReport()
+assert.equal(typeof cost.live, 'boolean', 'cost report declares live flag')
+assert.ok(
+  cost.monthlyEstimateUsd === null || typeof cost.monthlyEstimateUsd === 'number',
+  'cost estimate is a number or honest null (never fake zero)',
+)
+assert.ok(cost.recommendations.length > 0, 'cost report always explains itself')
+const plan = await tofuPlan('eval-plan', path.join(process.cwd(), '.data', 'no-such-dir'))
+assert.equal(plan.status, 'unavailable', 'tofu plan on missing dir is unavailable')
+assert.equal(plan.live, false, 'unavailable plan is not live')
+passed += 1
+console.log('PASS cost/tofu unavailable paths report honestly without credentials or binary')
+
+const benignInput = { request: 'deploy canary to staging', agent: 'eval', action: 'deploy' as const }
+assert.equal(
+  parseOpaDecision({ result: { allow: true, reasons: [], risk: 'low' } }, benignInput)?.source,
+  'opa',
+  'package-shaped OPA payload parses with opa source',
+)
+assert.equal(
+  parseOpaDecision({ result: false }, benignInput)?.allowed,
+  false,
+  'scalar /allow-shaped payload parses as deny',
+)
+assert.equal(parseOpaDecision({ result: { allow: 'yes' } }, benignInput), null, 'malformed OPA payload is null')
+assert.equal(parseOpaDecision(null, benignInput), null, 'null payload is null')
+const savedOpaUrl = services.opa
+const savedOpaRequired = process.env.OPA_REQUIRED
+try {
+  // Discard port: guaranteed unreachable, deterministic in any environment.
+  services.opa = 'http://127.0.0.1:9/v1/data/openagentops'
+  process.env.OPA_REQUIRED = 'true'
+  const denied = await checkPolicy(benignInput)
+  assert.equal(denied.allowed, false, 'authoritative mode denies when OPA unreachable (fail closed)')
+  assert.equal(denied.source, 'opa-required-unavailable', 'fail-closed decision is labelled')
+  delete process.env.OPA_REQUIRED
+  const fallback = await checkPolicy(benignInput)
+  assert.equal(fallback.allowed, true, 'default mode falls back to TS rules when OPA unreachable')
+  assert.equal(fallback.source, 'typescript-fallback', 'fallback decision is labelled')
+} finally {
+  services.opa = savedOpaUrl
+  if (savedOpaRequired === undefined) delete process.env.OPA_REQUIRED
+  else process.env.OPA_REQUIRED = savedOpaRequired
+}
+passed += 1
+console.log('PASS OPA gate: authoritative mode fails closed, default mode falls back (both labelled)')
 
 console.log(`\n${passed} scenarios passed`)

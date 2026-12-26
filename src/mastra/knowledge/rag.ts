@@ -50,7 +50,7 @@ export async function indexRunbooks(): Promise<{ runbooks: number; chunks: numbe
     runbooks: runbooks.length,
     chunks: chunks.length,
     dimension,
-    store: process.env.QDRANT_URL ? 'qdrant' : 'libsql',
+    store: process.env.QDRANT_URL ? 'qdrant' : process.env.DATABASE_URL ? 'postgres' : 'libsql',
   }
 }
 

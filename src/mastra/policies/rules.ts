@@ -10,10 +10,14 @@ export type PolicyInput = {
   risk?: Risk
 }
 
+export type PolicySource = 'opa' | 'typescript-fallback' | 'opa-required-unavailable'
+
 export type PolicyDecision = {
   allowed: boolean
   reasons: string[]
   risk: Risk
+  /** Which engine decided — 'opa' only when OPA actually answered. */
+  source?: PolicySource
 }
 
 const destructive = /\b(delete|destroy|drop|truncate|rm\s+-rf|force\s+push|reset\s+--hard)\b/i
@@ -41,5 +45,5 @@ export function evaluatePolicy(input: PolicyInput): PolicyDecision {
     reasons.push('High-risk write/deploy actions require an explicit human approval policy.')
   }
 
-  return { allowed: reasons.length === 0, reasons, risk }
+  return { allowed: reasons.length === 0, reasons, risk, source: 'typescript-fallback' }
 }
