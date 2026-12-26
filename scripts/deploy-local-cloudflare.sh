@@ -24,6 +24,11 @@ ENV_ARGS=()
 if [ -f .env ]; then
   ENV_ARGS=(--env-file .env)
 fi
+# Optional host-level env file (e.g. GITHUB_TOKEN for private repo cloning),
+# kept outside the git repo and passed through to the deployed container.
+if [ -n "${OAO_ENV_FILE:-}" ] && [ -f "${OAO_ENV_FILE}" ]; then
+  ENV_ARGS+=(--env-file "${OAO_ENV_FILE}")
+fi
 docker run -d --name openagentops --restart unless-stopped \
   -p 4111:4111 \
   "${ENV_ARGS[@]}" \
