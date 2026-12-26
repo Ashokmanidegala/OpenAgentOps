@@ -53,7 +53,7 @@ No Kubernetes, Argo CD, or monitoring stack is used for this application.
 | Agent framework | Mastra (`@mastra/core`, `mastra`) |
 | Programming language | TypeScript |
 | Backend | Mastra server / API (`mastra dev/build/start`, `/ui/api/*` routes) |
-| Frontend | React + Vite (`frontend/`, built to `frontend/dist/` and served at `/ui`) |
+| Frontend | React + Vite dashboard (`frontend/`, built to `frontend/dist/` and served at `/ui`): repo/folder input, EC2 vs Cloudflare deploy selector, Docker Hub image, live 8-agent stepper, approval gate, Jenkinsfile preview, bundle download |
 | Database / memory | PostgreSQL via `@mastra/pg` when `DATABASE_URL` is set (`npm run services:db`, host port 55432); LibSQL file as zero-setup default |
 | Infrastructure | OpenTofu (`infra/aws/`: VPC, EC2, IAM, S3; local state) |
 | CI/CD | Jenkins (`Jenkinsfile`) triggered from GitHub; image built via `Dockerfile` and pushed to Docker Hub |
@@ -228,6 +228,27 @@ MCP clients can reach `/api/mcp/devops/mcp` when the server runs.
 Note: the stdio client spawns `stdio.ts` from the source tree, so it works in
 dev/demo. In a bundled production build (`mastra build`), swap the stdio
 command for the HTTP endpoint of a deployed MCP server.
+
+## React dashboard (`/ui`)
+
+The frontend in `frontend/` is a React + Vite dashboard served by the Mastra
+server at `/ui` (`npm run build` builds it first; `npm run dev:frontend` gives
+hot reload on :5173 with `/ui/api` proxied to :4111).
+
+- **Launch panel** — paste a GitHub URL or local folder, pick a deploy target
+  (`EC2`, `Local + Cloudflare`, `Both`, `Bundle only`), set the Docker Hub
+  namespace, optionally open a PR, and preview the target image reference
+- **Live 8-agent stepper** — maps workflow audit events to the registered
+  agents (Supervisor, Repository Analysis, Code Review, Testing & Quality,
+  Security, Build & Package, Registry Publisher, Deploy)
+- **Approval gate** — approve or reject the generated plan before files are
+  generated, built or deployed
+- **Tabs** — run log, generated `Jenkinsfile` preview (read from the produced
+  bundle via `/ui/api/jenkinsfile`), and full result JSON; plus bundle download
+
+Backend routes live in `src/mastra/ui/routes.ts`:
+`/ui/api/run`, `/ui/api/status`, `/ui/api/approve`, `/ui/api/jenkinsfile`,
+`/ui/api/bundles/:file`.
 
 ## Layout
 

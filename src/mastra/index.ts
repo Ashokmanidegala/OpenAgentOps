@@ -15,6 +15,7 @@ import {
   uiApproveRoute,
   uiAssetRoute,
   uiBundleRoute,
+  uiJenkinsfileRoute,
   uiPageRoute,
   uiRunRoute,
   uiStatusRoute,
@@ -62,7 +63,10 @@ export const mastra = new Mastra({
   // React product UI at /ui (repo → production pipeline front-end),
   // built assets served from frontend/dist when present.
   server: {
-    apiRoutes: [uiPageRoute, uiAssetRoute, uiRunRoute, uiStatusRoute, uiApproveRoute, uiBundleRoute],
+    apiRoutes: [
+      uiPageRoute, uiAssetRoute, uiRunRoute, uiStatusRoute,
+      uiApproveRoute, uiBundleRoute, uiJenkinsfileRoute,
+    ],
   },
 })
 

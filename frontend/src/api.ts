@@ -1,8 +1,23 @@
 /**
- * Client for the Mastra server UI API (same contract the legacy page used):
- * POST /ui/api/run, GET /ui/api/status, POST /ui/api/approve,
- * GET /ui/api/bundles/:file. In Vite dev these are proxied to :4111.
+ * Client for the Mastra server UI API.
+ * All calls stay on the same origin (/ui/api/*); Vite dev proxies to :4111.
  */
+
+export type DeployTarget = 'ec2' | 'local-cloudflare' | 'both' | 'none'
+
+export type AuditEvent = {
+  at?: string
+  sessionId?: string
+  stage?: string
+  status?: string
+  detail?: string
+}
+
+export type RunMeta = {
+  source?: string
+  deployTarget?: DeployTarget
+  dockerHubUser?: string
+}
 
 export type StatusResponse = {
   runId?: string
@@ -10,6 +25,8 @@ export type StatusResponse = {
   suspendPayload?: unknown
   result?: unknown
   error?: string
+  meta?: RunMeta
+  events?: AuditEvent[]
 }
 
 async function jsonOrThrow<T>(res: Response): Promise<T> {
@@ -20,8 +37,9 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
 
 export async function startRun(args: {
   source: string
+  deployTarget: DeployTarget
+  dockerHubUser: string
   openPr: boolean
-  deployAws: boolean
 }): Promise<{ runId: string }> {
   const res = await fetch('/ui/api/run', {
     method: 'POST',
@@ -45,13 +63,27 @@ export async function approveRun(runId: string, approved: boolean): Promise<void
   await jsonOrThrow<unknown>(res)
 }
 
-export function bundleUrl(fileName: string): string {
-  return `/ui/api/bundles/${encodeURIComponent(fileName)}`
+export async function fetchJenkinsfile(runId: string): Promise<string | null> {
+  const res = await fetch(`/ui/api/jenkinsfile?runId=${encodeURIComponent(runId)}`)
+  if (!res.ok) return null
+  const body = (await res.json()) as { jenkinsfile?: string }
+  return body.jenkinsfile ?? null
 }
 
-/** Workflow results carry the bundle as a filesystem path; take its basename. */
 export function bundleFileName(result: unknown): string | null {
   const bundle = (result as { bundle?: unknown } | null)?.bundle
   if (typeof bundle !== 'string' || !bundle) return null
   return bundle.split(/[\\/]/).pop() ?? null
+}
+
+export function bundleUrl(fileName: string): string {
+  return `/ui/api/bundles/${encodeURIComponent(fileName)}`
+}
+
+/** Derive the Docker Hub image reference the generated Jenkinsfile will push. */
+export function dockerImageRef(source: string, user: string): string {
+  const namespace = user.trim() || '<DOCKERHUB_USER>'
+  const match = source.trim().match(/\/([^/]+?)(?:\.git)?\/?$/)
+  const repo = match?.[1]?.toLowerCase().replace(/[^a-z0-9._-]/g, '-') || '<repo>'
+  return `${namespace}/${repo}:<BUILD_NUMBER>`
 }

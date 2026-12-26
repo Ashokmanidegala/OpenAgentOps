@@ -1,7 +1,11 @@
+import { execFile } from 'node:child_process'
 import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { registerApiRoute } from '@mastra/core/server'
 import { projectRoot } from '../mcp/client.ts'
+
+const execFileAsync = promisify(execFile)
 
 type AnyRun = {
   runId: string
@@ -15,9 +19,37 @@ type Job = {
   suspendPayload?: unknown
   result?: unknown
   error?: string
+  startedAt: string
+  source: string
+  deployTarget: string
+  dockerHubUser: string
 }
 
 const jobs = new Map<string, Job>()
+
+type AuditLine = { at?: string; sessionId?: string; stage?: string; status?: string; detail?: string }
+
+/** Recent audit events since the run started — powers the live agent stepper. */
+async function auditEventsSince(startedAt: string): Promise<AuditLine[]> {
+  const file = path.resolve('.mastra', 'audit.jsonl')
+  const text = await readFile(file, 'utf8').catch(() => '')
+  const events: AuditLine[] = []
+  for (const line of text.trim().split('\n').slice(-300)) {
+    try {
+      const parsed = JSON.parse(line) as AuditLine
+      if (parsed.at && parsed.at >= startedAt) events.push(parsed)
+    } catch {
+      // ignore malformed lines
+    }
+  }
+  return events
+}
+
+function bundleNameFromResult(result: unknown): string | null {
+  const bundle = (result as { bundle?: unknown } | null)?.bundle
+  if (typeof bundle !== 'string' || !bundle) return null
+  return bundle.split(/[\\/]/).pop() ?? null
+}
 
 function track(run: AnyRun, promise: Promise<unknown>, job: Job): void {
   promise
@@ -97,16 +129,30 @@ export const uiRunRoute = registerApiRoute('/ui/api/run', {
       source?: string
       openPr?: boolean
       deployAws?: boolean
+      deployTarget?: 'ec2' | 'local-cloudflare' | 'both' | 'none'
+      dockerHubUser?: string
     }
     if (!body.source) return c.json({ error: 'source is required' }, 400)
 
     const mastra = c.get('mastra')
     const workflow = mastra.getWorkflow('repoToProductionWorkflow')
     const run = await workflow.createRun()
-    const job: Job = { run: run as unknown as AnyRun, state: 'running' }
+    const deployTarget = body.deployTarget ?? (body.deployAws ? 'ec2' : 'none')
+    const job: Job = {
+      run: run as unknown as AnyRun,
+      state: 'running',
+      startedAt: new Date().toISOString(),
+      source: body.source,
+      deployTarget,
+      dockerHubUser: (body.dockerHubUser ?? '').trim(),
+    }
     jobs.set(run.runId, job)
     track(job.run, run.start({
-      inputData: { source: body.source, openPr: !!body.openPr, deployAws: !!body.deployAws },
+      inputData: {
+        source: body.source,
+        openPr: !!body.openPr,
+        deployAws: deployTarget === 'ec2' || deployTarget === 'both',
+      },
     }), job)
 
     return c.json({ status: 'running', runId: run.runId }, 202)
@@ -125,6 +171,12 @@ export const uiStatusRoute = registerApiRoute('/ui/api/status', {
       suspendPayload: job.state === 'suspended' ? job.suspendPayload : undefined,
       result: job.state === 'done' ? job.result : undefined,
       error: job.state === 'failed' ? job.error : undefined,
+      meta: {
+        source: job.source,
+        deployTarget: job.deployTarget,
+        dockerHubUser: job.dockerHubUser,
+      },
+      events: await auditEventsSince(job.startedAt),
     })
   },
 })
@@ -148,6 +200,30 @@ export const uiApproveRoute = registerApiRoute('/ui/api/approve', {
       job,
     )
     return c.json({ status: 'running', runId: body.runId }, 202)
+  },
+})
+
+/** Preview the Jenkinsfile generated inside the run's production bundle. */
+export const uiJenkinsfileRoute = registerApiRoute('/ui/api/jenkinsfile', {
+  method: 'GET',
+  handler: async (c) => {
+    const runId = c.req.query('runId')
+    const job = runId ? jobs.get(runId) : undefined
+    if (!job) return c.json({ error: 'run not found' }, 404)
+    const file = bundleNameFromResult(job.result)
+    if (!file || !/^[a-z0-9-]+\.tar\.gz$/i.test(file)) {
+      return c.json({ error: 'bundle not available yet' }, 404)
+    }
+    try {
+      const { stdout } = await execFileAsync(
+        'tar',
+        ['-xOzf', path.join(projectRoot, '.data', 'bundles', file), 'Jenkinsfile'],
+        { timeout: 30_000, maxBuffer: 2_000_000, windowsHide: true },
+      )
+      return c.json({ file, jenkinsfile: stdout })
+    } catch {
+      return c.json({ error: 'Jenkinsfile not found in bundle' }, 404)
+    }
   },
 })
 
