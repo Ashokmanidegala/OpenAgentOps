@@ -1,6 +1,11 @@
 # OpenAgentOps application image (CI/CD builds and pushes this to Docker Hub).
 FROM node:24-alpine
 
+# CLI tools required by the agents/workflows at runtime:
+# git (clone/inspect/review/PR), tar (bundles + Jenkinsfile preview),
+# docker-cli (build/smoke/Trivy/push/deploy), bash + curl (deploy scripts).
+RUN apk add --no-cache git bash tar curl docker-cli
+
 WORKDIR /app
 
 # Install dependencies first for better layer caching.
