@@ -53,10 +53,21 @@ export async function intakeRepo(source: string, sessionId: string) {
     throw new Error(`Source is neither a git URL nor a local directory: ${source}`)
   }
 
-  await execFileAsync('git', ['clone', '--depth', '1', source, workspace], {
-    timeout: 180_000,
-    windowsHide: true,
-  })
+  // Support private GitHub repos when GITHUB_TOKEN is configured in the app
+  // environment. Use -c http.extraHeader so the token is never embedded in
+  // the clone URL, and redact it from any thrown error.
+  const token = process.env.GITHUB_TOKEN?.trim()
+  const args: string[] = []
+  if (token && /github\.com/i.test(source)) {
+    args.push('-c', `http.extraHeader=Authorization: Bearer ${token}`)
+  }
+  args.push('clone', '--depth', '1', source, workspace)
+  try {
+    await execFileAsync('git', args, { timeout: 180_000, windowsHide: true })
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    throw new Error(token ? msg.replaceAll(token, '[redacted]') : msg)
+  }
   const repoName = sanitizeName(source.replace(/\.git$/, '').split(/[/:]/).filter(Boolean).pop() ?? 'repo')
   return { workspace, repoName, origin: 'git-clone' }
 }
