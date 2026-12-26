@@ -59,7 +59,9 @@ export async function intakeRepo(source: string, sessionId: string) {
   const token = process.env.GITHUB_TOKEN?.trim()
   const args: string[] = []
   if (token && /github\.com/i.test(source)) {
-    args.push('-c', `http.extraHeader=Authorization: Bearer ${token}`)
+    // GitHub's git HTTP endpoint expects Basic auth with x-access-token.
+    const basic = Buffer.from(`x-access-token:${token}`).toString('base64')
+    args.push('-c', `http.extraHeader=Authorization: Basic ${basic}`)
   }
   args.push('clone', '--depth', '1', source, workspace)
   try {
