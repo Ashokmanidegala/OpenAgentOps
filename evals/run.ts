@@ -7,6 +7,7 @@ import { generateCi, parseGithubSource } from '../src/mastra/tools/delivery-tool
 import { deployBundleAws } from '../src/mastra/tools/aws-tools.ts'
 import { reviewDiff } from '../src/mastra/tools/code-review.ts'
 import { createAgents } from '../src/mastra/agents/index.ts'
+import { agentSummary } from '../src/mastra/workflows/agent-runner.ts'
 import { runQualityChecks } from '../src/mastra/tools/quality-tools.ts'
 import {
   costReport,
@@ -221,5 +222,27 @@ try {
 }
 passed += 1
 console.log('PASS OPA gate: authoritative mode fails closed, default mode falls back (both labelled)')
+
+let quotaCalls = 0
+const flakyAgent = {
+  generate: async () => {
+    quotaCalls += 1
+    if (quotaCalls === 1) throw new Error('429 RESOURCE_EXHAUSTED: quota exceeded')
+    return { text: 'Recovered summary' }
+  },
+}
+const recovered = await agentSummary(flakyAgent, 'summarise', 'fallback', 8_000)
+assert.equal(recovered.source, 'agent', '429 quota error is retried instead of falling back')
+assert.equal(recovered.summary, 'Recovered summary', 'recovered agent summary returned')
+assert.equal(quotaCalls, 2, 'generate called twice (one quota retry)')
+const hardFail = await agentSummary(
+  { generate: async () => { throw new Error('429 RESOURCE_EXHAUSTED') } },
+  'summarise',
+  'fallback',
+  8_000,
+)
+assert.equal(hardFail.source, 'fallback', 'persistent 429 still falls back cleanly')
+passed += 1
+console.log('PASS free-tier 429 retry/backoff (recovers once, falls back when persistent)')
 
 console.log(`\n${passed} scenarios passed`)

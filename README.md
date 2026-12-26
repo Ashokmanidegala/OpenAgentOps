@@ -49,7 +49,7 @@ No Kubernetes, Argo CD, or monitoring stack is used for this application.
 
 | Component | Implemented technology |
 |---|---|
-| AI model | Google Gemini Flash (`google/gemini-3.8-flash`), Ollama `qwen2.5-coder:3b` offline fallback |
+| AI model | Google Gemini **free tier only**: `gemini-4-hydrogen` (strong agents) + `gemini-3.5-flash-lite` (routine agents); Ollama `qwen2.5-coder:3b` offline fallback |
 | Agent framework | Mastra (`@mastra/core`, `mastra`) |
 | Programming language | TypeScript |
 | Backend | Mastra server / API (`mastra dev/build/start`, `/ui/api/*` routes) |
@@ -112,17 +112,22 @@ alert → triage → guard → approve → remediate → postmortem → deliver
 Runbook-based diagnosis only (no live metrics source). Remediation writes a
 rollback/escalation ticket and never mutates production.
 
-## Model configuration (Gemini-first)
+## Model configuration (Gemini free tier only)
 
-Agents resolve their model per-agent: `SUPERVISOR_MODEL` / `CODE_IAC_MODEL` /
-`SECURITY_MODEL` (strong agents) and `WORKER_MODEL` (routine agents), falling
-back to `MASTRA_MODEL`, then to a local Ollama endpoint (`qwen2.5-coder:3b`).
-See `.env.example`. The API key lives only in the gitignored `.env`.
+No billing required. Agents resolve their model per-agent: `SUPERVISOR_MODEL` /
+`CODE_IAC_MODEL` / `SECURITY_MODEL` use `google/gemini-4-hydrogen`, while
+`WORKER_MODEL` / `MASTRA_MODEL` use the lighter `google/gemini-3.5-flash-lite`
+to reduce free-tier 429s. Unset all `*_MODEL` vars to use the local Ollama
+endpoint (`qwen2.5-coder:3b`) with zero API calls. See `.env.example`; the API
+key lives only in the gitignored `.env`.
+
+Free-tier limits are **per Google Cloud project** (not per key) and reset at
+midnight Pacific time. `agentSummary()` in `src/mastra/workflows/agent-runner.ts`
+retries `429 RESOURCE_EXHAUSTED` up to twice with backoff before falling back
+to deterministic tool results — so a quota hiccup never breaks a run.
 
 Workflow graphs own control flow and every external action goes through a
-typed MCP tool, so even on a small model the platform stays safe. If the
-model endpoint is unreachable, the plan step falls back to a deterministic
-plan and the run still completes.
+typed MCP tool, so even on a small model the platform stays safe.
 
 ## Quick start
 
