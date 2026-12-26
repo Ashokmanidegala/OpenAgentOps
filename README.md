@@ -270,8 +270,12 @@ openAgentOps/
 ├── scripts/                    Jenkins deploy scripts + aws-plan.ps1 + rag-index.ts
 ├── policies/opa/               Rego policy rules
 ├── knowledge/runbooks/         operational runbooks
-└── infra/aws/                  OpenTofu: VPC, EC2, IAM, S3
+├── infra/aws/                  OpenTofu: VPC, EC2, IAM, S3
+└── infra/jenkins/              Jenkins Docker image + setup instructions
 ```
+
+To run Jenkins locally on Windows (port 8081, with Node 24 + Docker CLI), see
+`infra/jenkins/README.md`.
 
 Detailed `src/mastra/` layout:
 
