@@ -32,7 +32,7 @@ pipeline {
     }
 
     environment {
-        IMAGE_NAME = "${params.DOCKERHUB_USER ?: env.DOCKERHUB_USER ?: 'openagentops'}/openagentops"
+        IMAGE_NAME = "${params.DOCKERHUB_USER ?: env.DOCKERHUB_USER ?: 'ashokmanidegala'}/openagentops"
         IMAGE_TAG  = "${BUILD_NUMBER}"
     }
 
